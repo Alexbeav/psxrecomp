@@ -124,6 +124,7 @@ int gr_render_display_hires(uint32_t *out_pixels, int out_pitch,
 /* VRAM transfers */
 /* A0 header invalidation precedes payload writes; an interrupted transfer
  * cannot leave a prior immutable texture identity resident. */
+void gr_surface_frame_end(void); /* surface_materials.h frame boundary (VBlank) */
 void gr_vram_upload_begin(int x, int y, int w, int h);
 /* The A0 payload is complete: hand the staged words to the renderer and end
  * the open upload. */
@@ -266,7 +267,8 @@ typedef struct GpuRenderBackend {
 
 enum { GR_HD_NOTE_INVALIDATE = 0, GR_HD_NOTE_TRACK_UPLOAD = 1,
        GR_HD_NOTE_BEGIN_UPLOAD = 2 /* GP0(A0) header: invalidate; payload streams */,
-       GR_HD_NOTE_BEGIN_COPY = 3, GR_HD_NOTE_END_COPY = 4 };
+       GR_HD_NOTE_BEGIN_COPY = 3, GR_HD_NOTE_END_COPY = 4,
+       GR_HD_NOTE_FRAME_END = 5 /* surface materials (gr_surface_frame_end) */ };
 
 #ifdef __cplusplus
 }

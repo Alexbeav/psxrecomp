@@ -4656,6 +4656,7 @@ void gpu_vblank_tick(void) {
     if (g_scene_capture_on) scene_capture_vblank();
     lcf ^= 1;
     gpu_timeline_note(GTL_VBLANK, lcf, 0);
+    gr_surface_frame_end();
     /* GPUSTAT.13 (interlace FIELD): on real hardware this alternates per
      * field while GP1(08h) vertical interlace is on, in antiphase with the
      * even/odd-lines bit 31 during active display. Modeled here at vblank
@@ -8396,6 +8397,10 @@ static void gpu_write_gp0_body(uint32_t val) {
  * own phase so it is separable from the guest code that issued the write.
  * Covers both the MMIO store chokepoint and DMA channel-2 feeds. */
 #include "gpu_source_dispatch.inc"
+
+/* Debug-tool gate (gp0_inject): 1 when no GP0 command or transfer is in
+ * flight, so injected words cannot become another command's parameters. */
+int gpu_gp0_at_command_boundary(void) { return gp0_state == GP0_IDLE; }
 
 void gpu_write_gp0(uint32_t val) {
     extern int g_exec_phase;

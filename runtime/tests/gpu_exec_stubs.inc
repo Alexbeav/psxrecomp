@@ -58,6 +58,7 @@ void scene_capture_ot_node(uint32_t node_addr, uint32_t word_count) { (void)node
 void scene_capture_ot_end(void) {}
 void scene_capture_gp0(const uint32_t *words, uint32_t count, uint32_t src_addr) { (void)words; (void)count; (void)src_addr; }
 void scene_capture_vblank(void) {}
+void gr_surface_frame_end(void) {}
 uint32_t g_psx_ram_size = 0x00200000u;
 uint32_t g_psx_ram_mask = 0x001FFFFFu;
 

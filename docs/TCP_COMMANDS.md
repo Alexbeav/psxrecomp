@@ -93,6 +93,13 @@ Columns: **N** = native, **D** = DuckStation oracle.
 | `render_pass_refuse` | ✓ |   | `on` | Make the OpenGL backend decline render passes (`status` 2, BACKEND), as a renderer mode without them would; tests a plugin's fallback. `PSX_RENDER_PASS_REFUSE=1` does the same from start |
 | `geom_correction` |   | ✓ | — | `[video] geometry_correction` / `perspective_texturing` engagement: enable flag plus free-running `geometry_vertex_hits` and `perspective_triangles` totals. Both enhancements silently fall back to the faithful path on anything they cannot prove is projected geometry, so a zero counter with the flag on means the title never qualifies — sample twice and diff for a rate. Also `texture_correction`. Its `pgxp` object adds the engine's per-lookup counters, the `position_fallback` / `preserve_projection` / `culling` switches, `ppp_produced` and `ppp_window_fallback` (exact projections outside the agreement window, shadowed with the IR path instead), geometry-corrected triangles split into `tri_precise` / `tri_mixed` / `tri_native` (the mixed share is the mesh-cracking exposure), `rect_bypass` / `rect_partial` (fully / partly precise textured quads that matched the 2D rectangle shortcut; only the former leave it) and `nclip_precise` / `nclip_disagree` / `nclip_corrected` (NCLIPs with an exact determinant, whose exact sign differs from the integer one, and that precise culling corrected); `ENHANCEMENTS.md` G1.11/G1.12 |
 | `pgxp` | ✓ |   | `geometry`, `texture`, `cpu_mode`, `tolerance`, `position_fallback`, `preserve_projection`, `culling` (all optional) | Live-tune PGXP for same-scene A/B: arm or disarm geometry / texture correction and set the engine knobs, without a restart. `culling` changes guest NCLIP results, so a toggle mid-run makes the run diverge from one without it. Replies with the resulting state (`enabled`, `cpu_mode`, `tolerance`, `position_fallback`, `preserve_projection`, `culling`, `suppress`, `active`). `ENHANCEMENTS.md` G1.10-G1.12 Also reports the renderer side: `depth_buffer`, cumulative `depth_tris`, `depth_clears`, `seam_tris`, and `depth_clear_reasons` (config, area, fill, threshold, present) |
+| `surface_status` | ✓ |   | — | Surface-material table (`docs/SURFACE_MATERIALS.md`): source file, materials, rules, tracked uploads, classified / identified / tagged prim totals, highlight key |
+| `surface_probe_on` | ✓ |   | `on` | Record per-prim texture keys each frame (also starts upload tracking with no table loaded). Textures uploaded before this have no identity until the game re-uploads them |
+| `surface_probe` | ✓ |   | `x`, `y` | Textured prims covering VRAM pixel (`x`,`y`) in the last frame that drew any, topmost first, each with its `tex-pal` key, status (`found` / `untracked` / `ambiguous`), material slot and VRAM bbox. VRAM = `gpu_state` `display_x/y` + screen px |
+| `surface_census` | ✓ |   | `limit` | That frame's unique texture keys sorted by covered area — the quickest way to find a game's water/lava/glass textures |
+| `surface_highlight` | ✓ |   | `key` | Pulse every prim with `key` (`tex-pal` or `tex-*`) magenta to confirm a tag on screen; no `key` clears |
+| `surface_load` | ✓ |   | `path` | (Re)load a `surface_materials.toml`; `""` clears. Errors leave the previous table active |
+| `gp0_inject` | ✓ |   | `words`, `stage` | Write raw words to GP0 (the hardware model, as a CPU store would). Requests cap at 8 KB, so stage long streams with `stage:1` on every chunk but the last; the last chunk writes everything at one safe point so the program's own GP0 traffic cannot interleave. Renderer bring-up tool (see `tools/surface_material_smoke.py`) |
 | `sio_state` | ✓ | ✓ | — | SIO registers + (native only) pad/memcard protocol + TX/RX history |
 | `irq_state` | ✓ | ✓ | — | `I_STAT`, `I_MASK` (both), plus chain state on native |
 | `dma_state` | ✓ | ✓ | — | DPCR, DICR, all 7 channel states (madr/bcr/chcr) |
@@ -515,9 +522,9 @@ between Play and TCP availability.
 
 ## Complete command index (generated)
 
-**398 commands registered** — 384 on the native server (`runtime/src/debug_server.c`), 63 on the Beetle server (`runtime/src/beetle_debug_server.c`).
+**405 commands registered** — 391 on the native server (`runtime/src/debug_server.c`), 63 on the Beetle server (`runtime/src/beetle_debug_server.c`).
 
-87 of 398 have prose above; **311 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
+94 of 405 have prose above; **311 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
 
 Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this block has drifted from the code.
 
@@ -671,6 +678,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `gl_vram_diff` | ✓ |  |  |
 | `gl_wide_fast` | ✓ |  |  |
 | `gl_ws_ablate` | ✓ |  |  |
+| `gp0_inject` | ✓ |  | ✓ |
 | `gp1_dump` | ✓ |  | ✓ |
 | `gpu_frame_dump` | ✓ |  | ✓ |
 | `gpu_opcodes` | ✓ |  |  |
@@ -855,6 +863,12 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `step` | ✓ |  | ✓ |
 | `stereo_dump` | ✓ |  |  |
 | `stereo_stats` | ✓ |  |  |
+| `surface_census` | ✓ |  | ✓ |
+| `surface_highlight` | ✓ |  | ✓ |
+| `surface_load` | ✓ |  | ✓ |
+| `surface_probe` | ✓ |  | ✓ |
+| `surface_probe_on` | ✓ |  | ✓ |
+| `surface_status` | ✓ |  | ✓ |
 | `synth_recurse` | ✓ |  |  |
 | `texture_filter` | ✓ |  |  |
 | `texture_lod` | ✓ |  | ✓ |
