@@ -83,6 +83,7 @@
 #include "gpu_gl_renderer.c"
 #include "gl_postfx_projection_fixture.h"
 #include "gl_fmv_fixture.h"
+#include "surface_materials_off.inc"
 #include "gpu_hd_texture_stubs.inc"
 /* This renderer-only scene has no interlaced guest row suppression. */
 int gpu_raster_skipped_row(void){return -1;}
