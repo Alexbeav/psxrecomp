@@ -14,6 +14,7 @@
 #include "gpu_interlace.h"
 #include "gpu_sw_renderer.h"
 #include "gpu_hd_textures.h"
+#include "surface_materials.h"
 #include "gpu_uv.h"
 #include <stdio.h>
 
@@ -88,11 +89,20 @@ static void hd_observe_rect(int u0,int v0,int u1,int v1,uint16_t cx,uint16_t cy,
     gpu_hd_textures_observe_draw(tp,cx,cy,limits,g_hd_texture_window,g_hd_semi);
 }
 
+/* Residency notes have two consumers: HD texture packs and surface materials. */
+static int residency_wanted(void) { return gpu_hd_textures_active() || surface_materials_active(); }
+
 /* A backend that replays commands on another thread (the GL render thread)
  * owns its VRAM copy there, so residency changes travel with its commands. */
 static void hd_note(int op, int x, int y, int w, int h, const uint16_t *words) {
-    if (!gpu_hd_textures_active()) return;
+    if (!residency_wanted()) return;
     if (g_b->hd_texture_note) { g_b->hd_texture_note(op, x, y, w, h, 0, 0); return; }
+    /* Immediate backend: the notes are already in command order here. */
+    if (surface_materials_active()) {
+        if (op == GR_HD_NOTE_TRACK_UPLOAD) surface_note_upload(x, y, w, h, words);
+        else surface_note_vram_write(x, y, w, h);
+    }
+    if (!gpu_hd_textures_active()) return;
     if (op == GR_HD_NOTE_TRACK_UPLOAD) gpu_hd_textures_track_upload(x, y, w, h, words);
     else if (op == GR_HD_NOTE_BEGIN_UPLOAD) gpu_hd_textures_begin_upload(x, y, w, h);
     else gpu_hd_textures_invalidate(x, y, w, h);
@@ -103,7 +113,7 @@ static void hd_note(int op, int x, int y, int w, int h, const uint16_t *words) {
  * draw must resolve its source before the destination invalidates it. */
 static void hd_invalidate_draw(int x0, int y0, int x1, int y1) {
     int ax0, ay0, ax1, ay1;
-    if (!gpu_hd_textures_active()) return;
+    if (!residency_wanted()) return;
     g_b->get_draw_area(&ax0, &ay0, &ax1, &ay1);
     x0 += g_hd_offset_x; x1 += g_hd_offset_x;
     y0 += g_hd_offset_y; y1 += g_hd_offset_y;
@@ -136,11 +146,15 @@ static void gr_sync_skip_field(void) {
 
 void gr_set_backend(GrBackend backend) {
     g_skip_field_sent = -2;
+    /* Only the OpenGL backend draws surface materials. */
+    surface_materials_set_renderer_supported(0);
+    surface_materials_init_from_env();
     if (backend == GR_BACKEND_OPENGL) {
         const GpuRenderBackend *gl = gl_backend_get();
         if (gl) {
             g_b = gl;
             g_effective = GR_BACKEND_OPENGL;
+            surface_materials_set_renderer_supported(1);
             fprintf(stdout, "psxrecomp: renderer = opengl (%s)\n", gl->name);
             return;
         }
@@ -211,7 +225,7 @@ void gr_fill_rect(int x, int y, int w, int h, uint16_t c) {
     hd_note(GR_HD_NOTE_INVALIDATE, x, y, w, h, NULL);
 }
 void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
-    if (!gpu_hd_textures_active()) { g_b->copy_rect(sx, sy, dx, dy, w, h); return; }
+    if (!residency_wanted()) { g_b->copy_rect(sx, sy, dx, dy, w, h); return; }
     if (g_b->hd_texture_note) {
         /* Pre/post copy observations against the backend's own VRAM. */
         g_b->hd_texture_note(GR_HD_NOTE_BEGIN_COPY, dx, dy, w, h, sx, sy);
@@ -219,6 +233,8 @@ void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
         g_b->hd_texture_note(GR_HD_NOTE_END_COPY, 0, 0, 0, 0, 0, 0);
         return;
     }
+    surface_note_vram_write(dx, dy, w, h);
+    if (!gpu_hd_textures_active()) { g_b->copy_rect(sx, sy, dx, dy, w, h); return; }
     if (g_effective == GR_BACKEND_VULKAN) g_b->vram_read(0,0);
     gpu_hd_textures_begin_copy(sx,sy,dx,dy,w,h);
     g_b->copy_rect(sx, sy, dx, dy, w, h);
@@ -279,6 +295,12 @@ int gr_render_display(uint32_t *o, int p, int dx, int dy, int dw, int dh) {
 }
 int gr_render_display_hires(uint32_t *o, int p, int dx, int dy, int dw, int dh) {
     return g_b->render_display_hires(o, p, dx, dy, dw, dh);
+}
+/* Surface-material frame boundary, in command order with the draws it ends. */
+void gr_surface_frame_end(void) {
+    if (!surface_materials_active()) return;
+    if (g_b->hd_texture_note) g_b->hd_texture_note(GR_HD_NOTE_FRAME_END, 0, 0, 0, 0, 0, 0);
+    else surface_frame_end();
 }
 void gr_vram_upload_begin(int x, int y, int w, int h) {
     if (g_b->vram_upload_open) g_b->vram_upload_open(1);

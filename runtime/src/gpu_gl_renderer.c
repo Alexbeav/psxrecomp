@@ -83,6 +83,7 @@
 #include "local_multiplayer_layout.h"
 #include "video_telemetry.h"
 #include "gpu_hd_textures.h"
+#include "surface_materials.h"
 #include "mod_texture_banks.h"
 #include "gl_batch_policy.h"
 #include "mod_netplay.h"
@@ -810,7 +811,8 @@ static GLuint s_tex_prog = 0, s_tex_vao = 0, s_tex_vbo = 0;
  * fragment shader read the noperspective varying — i.e. bit-identical to the
  * pre-feature pipeline. twin is the prim's GP0(E2h) texture window, its low 20
  * bits as a whole float (mask x, mask y, offset x, offset y; 5 bits each). */
-#define TEXV 27
+/* The last float is the surface-material slot (surface_materials.h); 0 = none. */
+#define TEXV 28
 static GLuint s_blit_prog = 0, s_blit_vao = 0, s_blit_vbo = 0;
 static GLuint s_blit_hi_prog = 0;            /* windowed hi surface blit */
 static GLint  s_uBhSrc = -1, s_uBhPass = -1, s_uBhMaskset = -1, s_uBhSrcDiv = -1;
@@ -867,6 +869,9 @@ static GLint s_uPalette = -1;
 static GLint s_uRaw = -1, s_uSemipass = -1, s_uSemimode = -1;
 static GLint s_uMaskset = -1;
 static GLint s_uLimits = -1;
+/* Surface-material uniforms: uploaded per textured batch while the feature is
+ * active; inactive, every a_mat is 0 and the shader never reads them. */
+static GLint s_uMatA = -1, s_uMatB = -1, s_uMatC = -1, s_uMatTime = -1;
 /* Native-wide x-projection uniforms (per program). u_xoff = x translation in
  * native px (0 canonical), u_xhalf = x clip half-extent in native px (512
  * canonical). When wide is off these stay 0 / 512 so the canonical pass is
@@ -1969,6 +1974,7 @@ static const char *TEX_VS =
     "layout(location=11) in vec4 a_hd_source; /* page origin + native extent */\n"
     "layout(location=12) in float a_hd_mode;\n"
     "layout(location=13) in float a_filter; /* 0 nearest, 1 bilinear, 2 stable */\n"
+    "layout(location=14) in float a_mat; /* surface material slot; 0 = none */\n"
     "uniform float u_shift;\n"
     "uniform float u_xoff;   /* native-wide x translation (px); 0 canonical */\n"
     "uniform float u_xhalf;  /* x clip half-extent (px); 512 canonical */\n"
@@ -1983,13 +1989,13 @@ static const char *TEX_VS =
     "flat out int v_dith;\n"
     "flat out int v_twin;\n"
     "flat out vec4 v_hd_source; flat out int v_hd_mode;\n"
-    "flat out int v_filter;\n"
+    "flat out int v_filter; flat out int v_mat;\n"
     "smooth out vec3 v_col_p; flat out int v_cp;\n"
     "noperspective out float v_b3d;   /* bloom source: 1 on a PGXP 3D vertex */\n"
     "noperspective out vec2 v_npos;  /* native VRAM position (dithering) */\n"
     "void main(){ v_uv = a_uv; v_uv_p = a_uv; v_col = a_col; v_col_p = a_col.rgb;\n"
     "  v_npos = a_pos + vec2(" PSX_GL_TEXEL_BIAS_GLSL ");\n"
-    "  v_persp = (a_q > 0.0) ? 1 : 0;\n"
+    "  v_persp = (a_q > 0.0) ? 1 : 0; v_mat = int(a_mat + 0.5);\n"
     "  v_tpage = ivec2(a_tpage + 0.5); v_clut = ivec2(a_clut + 0.5);\n"
     "  v_depth = int(a_depth + 0.5); v_raw = int(a_raw + 0.5);\n"
     "  v_semi = int(a_semi + 0.5);\n"
@@ -2042,6 +2048,11 @@ static const char *TEX_FS =
     "flat in int v_dith;      /* dither-eligible (modulated polygon, E1 bit 9) */\n"
     "flat in int v_twin;      /* texture window, GP0(E2h) bits 0..19 */\n"
     "flat in int v_filter;    /* sampling mode belongs to this primitive */\n"
+    "flat in int v_mat;       /* surface material slot (surface_materials.h); 0 = none */\n"
+    "uniform vec4 u_matA[16]; /* kind, ripple_amplitude, ripple_scale, ripple_speed */\n"
+    "uniform vec4 u_matB[16]; /* flow_u, flow_v, glint, glint_power */\n"
+    "uniform vec4 u_matC[16]; /* tint rgb, tint_mix */\n"
+    "uniform float u_time;    /* guest-frame seconds */\n"
     "flat in vec4 v_hd_source; flat in int v_hd_mode;\n"
     "uniform sampler2D u_hd_texture;\n"
     "uniform usampler2D u_vram;\n"
@@ -2222,6 +2233,32 @@ static const char *TEX_FS =
     "  /* uv at the PS1 point + the texel bias (native px; S HR px per px). */\n"
     "  float hr_per_px = 0.5 / (u_shift + " PSX_GL_TEXEL_BIAS_GLSL ");\n"
     "  uv += (dx + dy) * (hr_per_px * " PSX_GL_TEXEL_BIAS_GLSL ");\n"
+    "  /* Surface materials (docs/SURFACE_MATERIALS.md). v_mat is 0 for every\n"
+    "   * prim unless a surface_materials table tagged its texture key, so the\n"
+    "   * default path below is untouched. */\n"
+    "  int mkind = 0; float glint = 0.0;\n"
+    "  if (v_mat != 0) mkind = int(u_matA[v_mat].x + 0.5);\n"
+    "  if (mkind == 1) {\n"
+    "    /* WATER: three crossing wave trains in texel space (anchored to the\n"
+    "     * surface, so ripples move with the geometry, not the screen). The\n"
+    "     * analytic height gradient displaces the sampled uv (refraction-like\n"
+    "     * wobble) and tilts a normal for a sun glint. */\n"
+    "    vec4 mA = u_matA[v_mat], mB = u_matB[v_mat];\n"
+    "    float t = u_time * mA.w;\n"
+    "    vec2 p = uv * mA.z;\n"
+    "    vec2 d1 = vec2(0.80, 0.60), d2 = vec2(-0.50, 0.87), d3 = vec2(0.98, -0.20);\n"
+    "    vec2 g = d1 * cos(dot(d1, p) + t)\n"
+    "           + d2 * (0.6 * cos(dot(d2, p) * 1.37 + t * 1.31))\n"
+    "           + d3 * (0.3 * cos(dot(d3, p) * 2.11 - t * 0.73));\n"
+    "    uv += mB.xy * u_time + g * mA.y;\n"
+    "    /* Tile inside the prim's own sampled rect so flow scrolls the texture\n"
+    "     * instead of smearing its clamped edge. */\n"
+    "    vec2 lo = vec2(v_limits.xy), sz = vec2(v_limits.zw - v_limits.xy) + 1.0;\n"
+    "    uv = lo + mod(uv - lo, sz);\n"
+    "    vec3 n = normalize(vec3(-g * 0.6, 1.0));\n"
+    "    vec3 h = normalize(vec3(0.30, -0.45, 0.84));\n"
+    "    glint = mB.z * pow(max(dot(n, h), 0.0), mB.w);\n"
+    "  }\n"
     "  vec2 uv0=uv, dx0=dx, dy0=dy;   /* the PS1 sample point (texture_lod) */\n"
     "  if (v_hd_mode == 5) {\n"
     "    /* Indexed replacement: red = CLUT index (alpha 0 = transparent),\n"
@@ -2321,6 +2358,16 @@ static const char *TEX_FS =
     "  if (u_semipass == 1 && stp == 1) discard;\n"
     "  if (u_semipass == 2 && stp == 0) discard;\n"
     "  if (v_raw == 0) rgb = clamp(rgb * (v_cp != 0 ? v_col_p : v_col.rgb) * (255.0 / 128.0), 0.0, 1.0);\n"
+    "  if (mkind == 1) {\n"
+    "    vec4 mC = u_matC[v_mat];\n"
+    "    rgb = mix(rgb, rgb * mC.rgb, mC.a);\n"
+    "    /* Glint follows the prim's own light (vertex colour) so it dims in\n"
+    "     * shadow and darkness the game already shades. */\n"
+    "    float lum = (v_raw == 0) ? clamp(dot(v_col.rgb, vec3(0.6667)), 0.0, 1.0) : 1.0;\n"
+    "    rgb = clamp(rgb + vec3(glint * lum), 0.0, 1.0);\n"
+    "  } else if (mkind == 2) {\n"
+    "    rgb = mix(rgb, vec3(1.0, 0.0, 1.0), 0.55 + 0.35 * sin(u_time * 8.0));\n"
+    "  }\n"
     "  rgb = psx_dither(rgb, v_npos, v_dith);\n"
     "  float dst_factor = 0.0;\n"
     "  if (u_semimode == 4 && v_semi != 0 && stp != 0) {\n"
@@ -4369,6 +4416,16 @@ static void hiw_flush_tail(void) {
     s_hq_vn = 0;
 }
 
+/* Push the surface-material table + time into the TEX program (bound). */
+static void surface_uniforms_upload(void) {
+    float a[SURFACE_MAT_SLOTS * 4], b[SURFACE_MAT_SLOTS * 4], c[SURFACE_MAT_SLOTS * 4];
+    float t = surface_material_uniforms(a, b, c);
+    p_glUniform4fv(s_uMatA, SURFACE_MAT_SLOTS, a);
+    p_glUniform4fv(s_uMatB, SURFACE_MAT_SLOTS, b);
+    p_glUniform4fv(s_uMatC, SURFACE_MAT_SLOTS, c);
+    p_glUniform1f(s_uMatTime, t);
+}
+
 static void flush_tex_batch_impl(void) {
     if (s_tb_n == 0) return;
     wide_stencil_ready();   /* before any of this batch's GL state */
@@ -4382,6 +4439,7 @@ static void flush_tex_batch_impl(void) {
     bind_textured_resources(s_tb_bank_tex ? s_tb_bank_tex : s_raw_tex,
         s_tb_bank_tex && !s_tb_bank_live_clut ? s_tb_bank_tex : s_raw_tex, s_tb_hd_tex);
     p_glUniform1i(s_uMaskset, s_tb_mask);
+    if (surface_materials_active()) surface_uniforms_upload();
     p_glBindVertexArray(s_tex_vao);
     p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_tex_vbo);
     p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)(nverts * TEXV * sizeof(float)), s_tb, PSXGL_STREAM_DRAW);
@@ -5096,6 +5154,24 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             else gpu_hd_textures_note_applied();
         }
     }
+    /* Surface material slot from the texture key (0 when the feature is off).
+     * A texture window makes the prim sample the window's own tile. */
+    int surf_mat = 0;
+    if (surface_materials_active() && !s_selected_bank_tex) {
+        int sl[4] = { lim[0], lim[1], lim[2], lim[3] };
+        int bx0 = xs[0], bx1 = xs[0], by0 = ys[0], by1 = ys[0];
+        for (int i = 1; i < 3; i++) {
+            if (xs[i] < bx0) bx0 = xs[i];
+            if (xs[i] > bx1) bx1 = xs[i];
+            if (ys[i] < by0) by0 = ys[i];
+            if (ys[i] > by1) by1 = ys[i];
+        }
+        const int mx = s_tw_mask_x, my = s_tw_mask_y;
+        if (mx) { sl[0] = (s_tw_off_x & mx) * 8; sl[2] = sl[0] + (mx & -mx) * 8 - 1; }
+        if (my) { sl[1] = (s_tw_off_y & my) * 8; sl[3] = sl[1] + (my & -my) * 8 - 1; }
+        surf_mat = surface_classify_prim(texpage, clut_x, clut_y, sl, s_vram,
+                                         bx0, by0, bx1, by1, !s_fg_drawing);
+    }
     mark_prim_dirty(xs, ys, 3, 1 /* textured */);
 
     /* Append to the textured batch. Flush first if this prim's blend/mask/twin
@@ -5171,6 +5247,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             vp[23] = (float)hd.source_width; vp[24] = (float)hd.source_height;
             vp[25] = (float)hd.alpha_mode;
             vp[26] = (float)filter; /* per-primitive filter */
+            vp[27] = (float)surf_mat; /* a_mat; 0 = none */
         }
         if (pgxp_tri_is_3d()) {
             float *t0 = &s_tb[s_tb_n * TEXV];
@@ -6475,6 +6552,10 @@ static int init_gpu_raster(void) {
     s_uAccurate = s_geo_uAccurate = -1;
     accurate_apply_uniforms();
     s_uLimits   = p_glGetUniformLocation(s_tex_prog, "u_limits");
+    s_uMatA     = p_glGetUniformLocation(s_tex_prog, "u_matA");
+    s_uMatB     = p_glGetUniformLocation(s_tex_prog, "u_matB");
+    s_uMatC     = p_glGetUniformLocation(s_tex_prog, "u_matC");
+    s_uMatTime  = p_glGetUniformLocation(s_tex_prog, "u_time");
     s_uHdTexture = p_glGetUniformLocation(s_tex_prog, "u_hd_texture");
     if (sampler_units_once_on()) {
         p_glUseProgram(s_tex_prog);
@@ -6584,6 +6665,7 @@ static int init_gpu_raster(void) {
         p_glVertexAttribPointer(11, 4, GL_FLOAT, GL_FALSE, st, (void*)(21*sizeof(float))); p_glEnableVertexAttribArray(11); /* HD source */
         p_glVertexAttribPointer(12, 1, GL_FLOAT, GL_FALSE, st, (void*)(25*sizeof(float))); p_glEnableVertexAttribArray(12); /* HD alpha mode */
         p_glVertexAttribPointer(13, 1, GL_FLOAT, GL_FALSE, st, (void*)(26*sizeof(float))); p_glEnableVertexAttribArray(13); /* filter */
+        p_glVertexAttribPointer(14, 1, GL_FLOAT, GL_FALSE, st, (void*)(27*sizeof(float))); p_glEnableVertexAttribArray(14); /* material */
     }
 
     p_glGenVertexArrays(1, &s_blit_vao);
@@ -7324,6 +7406,9 @@ int gl_renderer_fbo_peek(int x, int y, int w, int h, uint16_t *out) {
     if (!s_raster_ok || !s_ctx) return 0;
     if (x < 0 || y < 0 || w < 1 || h < 1 ||
         x + w > VRAM_W || y + h > VRAM_H) return 0;
+    /* Draw the open prim batches first: a peek right after a submission
+     * otherwise reads the FBO from before those prims (stale capture). */
+    flush_line_batch(); flush_flat_batch(); flush_tex_batch();
     flush_cpu_upload();
     rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
     pack_flush();
@@ -15013,6 +15098,14 @@ static void rtb_vram_transfer_in(int x, int y, int w, int h, const uint16_t *d) 
     glb_vram_transfer_in(x, y, w, h, d);
 }
 static void hd_note_exec(int op, int x, int y, int w, int h, int sx, int sy) {
+    if (surface_materials_active()) {
+        /* The same stream, in command order on the thread that owns s_vram.
+         * Only uploads create identity; a copy's destination loses it. */
+        if (op == GR_HD_NOTE_TRACK_UPLOAD) surface_note_upload_vram(x, y, w, h, s_vram);
+        else if (op == GR_HD_NOTE_FRAME_END) surface_frame_end();
+        else if (op != GR_HD_NOTE_END_COPY) surface_note_vram_write(x, y, w, h);
+    }
+    if (op == GR_HD_NOTE_FRAME_END) return;
     switch (op) {
     case GR_HD_NOTE_TRACK_UPLOAD: gpu_hd_textures_track_upload(x, y, w, h, NULL); break;
     case GR_HD_NOTE_BEGIN_UPLOAD: gpu_hd_textures_begin_upload(x, y, w, h); break;

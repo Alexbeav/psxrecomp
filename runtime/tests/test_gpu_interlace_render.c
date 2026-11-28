@@ -201,6 +201,7 @@ int main(void) {
 /* Renderer-only fixture: no external HD texture pack is configured. */
 #include "gpu_hd_textures.h"
 int gpu_hd_textures_active(void) { return 0; }
+#include "surface_materials_off.inc"
 int gpu_hd_textures_dump_enabled(void) { return 0; }
 void gpu_hd_textures_set_vram(const uint16_t *vram) { (void)vram; }
 void gpu_hd_textures_begin_upload(int x,int y,int w,int h) { (void)x;(void)y;(void)w;(void)h; }

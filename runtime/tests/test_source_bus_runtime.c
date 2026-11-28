@@ -186,4 +186,5 @@ int spu_shadow_enabled(void){return 0;}
 void spu_shadow_process(int16_t *samples,int frames){(void)samples;(void)frames;}
 
 int gpu_hd_textures_active(void){return 0;}
+#include "surface_materials_off.inc"
 int gpu_hd_textures_dump_enabled(void){return 0;}
