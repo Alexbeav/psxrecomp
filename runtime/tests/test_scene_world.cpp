@@ -238,15 +238,22 @@ int main() {
      * picture stays. */
     {
         SceneWorld door;
+        int from = 0;
         auto wall = [&](bool closed, bool aside) {
-            s.camera(0, 0, 0, 2000);
+            s.camera(0, from, 0, 2000);
             for (int i = 0; i < 6; i++) s.tile(-600 + i * 200, -100, 800);
             if (closed) s.tile(-100, -100, 0);
             if (aside) s.tile(3000, 0, 0);
             door.update(s.frame());
         };
-        for (int i = 0; i < 5; i++) wall(true, true);
+        /* Seen from one place only, corners may line up by chance: not yet
+         * remembered for good, and from a second place they are. */
+        for (int i = 0; i < 8; i++) wall(true, true);
+        for (const auto &m : door.memory()) CHECK(m.second.seen == 3);
+        from = 100;
+        wall(true, true);
         CHECK(door.memory().size() == 8);
+        for (const auto &m : door.memory()) CHECK(m.second.seen == 4);
         for (int i = 0; i < 5; i++) wall(false, false);
         CHECK(door.memory().size() == 7);
     }
