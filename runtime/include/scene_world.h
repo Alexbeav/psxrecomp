@@ -53,6 +53,11 @@ struct ScenePoly {
     uint32_t seen;         /* frames it was drawn; animated surfaces stay low */
     bool away;             /* remembered polygons: seen from behind, where the game never drew it */
     uint32_t misses;       /* frames it was due on screen and not drawn */
+    uint32_t drawn[4];     /* the colours the game gave it, prim's are without the dark of distance */
+    uint32_t close[4];     /* those of when it was closest ... */
+    float close_z;         /* ... and how far that was */
+    uint32_t first[4];     /* further away, on the way there */
+    float first_z;
     void *texture;         /* the renderer's, kept with a remembered polygon */
 };
 
@@ -66,7 +71,9 @@ public:
     /* Reads one frame. Later calls replace the result of the earlier ones,
      * except the remembered static polygons. */
     void update(const SceneFrame &f);
-    void forget() { memory_.clear(); objects_.clear(); corner_of_.clear(); last_.clear(); k_ = 0; lost_ = 0; levels++; }
+    void forget() { memory_.clear(); objects_.clear(); corner_of_.clear(); last_.clear(); k_ = 0; lost_ = 0; levels++; paint_.clear(); }
+    /* How much of its colour the game leaves at a distance, 0 to 1. */
+    float left(float z) const;
 
     SceneCamera camera{};
     SceneCamera previous{};                    /* the frame before; equal to camera after a cut */
@@ -90,6 +97,11 @@ private:
                        std::unordered_map<uint32_t, const Group *> &group_of, SceneMatrixKey &main);
     void whole();
     void prune(const SceneFrame &f);
+    void undim();
+    struct Dim { float left = 1, seen = 1, n = 0; };
+    Dim dim_[40];                              /* by distance, four steps to its double */
+    struct Paint { float rgb[3] = {}, n = 0; };
+    std::unordered_map<uint64_t, Paint> paint_;   /* what a material is painted with, close up */
     std::vector<Object> objects_;
     std::unordered_map<uint64_t, std::vector<uint32_t>> corner_of_;   /* local corner -> objects */
     std::unordered_map<uint64_t, ScenePoly> memory_;

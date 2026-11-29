@@ -575,6 +575,21 @@ void SceneWorld::update(const SceneFrame &f) {
             ScenePoly &m = memory_[o.key];
             void *texture = m.texture;
             const uint32_t seen = m.seen + (m.last_seen != frame_);
+            std::memcpy(o.drawn, p.rgb, sizeof o.drawn);
+            float z = 0;
+            for (uint32_t k = 0; k < p.nverts; k++) z += q[k].view[2] / (float)p.nverts;
+            /* Compared with a little further away, step by step on the way there. */
+            const bool again = seen == 1 || z * 1.6f < m.first_z;
+            for (uint32_t k = 0; k < p.nverts; k++) {
+                uint32_t from = k;
+                for (uint32_t i = 0; i < p.nverts; i++)
+                    if (std::fabs(m.pos[i][0] - o.pos[k][0]) + std::fabs(m.pos[i][1] - o.pos[k][1]) + std::fabs(m.pos[i][2] - o.pos[k][2]) < 2) from = i;
+                const bool closer = seen == 1 || z < m.close_z * 1.05f;
+                o.close[k] = closer ? p.rgb[k] : m.close[from];
+                o.first[k] = again ? p.rgb[k] : m.first[from];
+            }
+            o.close_z = seen == 1 ? z : std::min(z, m.close_z);
+            o.first_z = again ? z : m.first_z;
             m = o;
             m.texture = texture;
             m.seen = seen;
@@ -605,6 +620,94 @@ void SceneWorld::update(const SceneFrame &f) {
     last_.swap(now);
     whole();
     prune(f);
+    undim();
+}
+
+static int step_of(float z) { return std::min(std::max((int)(std::log2(std::max(z, 1.0f)) * 4) - 24, 0), 39); }
+
+float SceneWorld::left(float z) const {
+    const float at = std::min(std::max(std::log2(std::max(z, 1.0f)) * 4 - 24.5f, 0.0f), 38.999f);
+    const int i = (int)at;
+    return dim_[i].left + (dim_[i + 1].left - dim_[i].left) * (at - (float)i);
+}
+
+/* Games darken what is far to hide where the level ends. How much is learnt
+ * from polygons seen from two distances, and taken back. What is left black has
+ * the colour its material is painted with close up. */
+void SceneWorld::undim() {
+    for (ScenePoly &q : polys)
+        if (q.source != SCENE_SRC_STATIC || !q.close_z) std::memcpy(q.drawn, q.prim.rgb, sizeof q.drawn);
+    for (ScenePoly &q : pieces) std::memcpy(q.drawn, q.prim.rgb, sizeof q.drawn);
+    const SceneCamera &c = camera;
+    if (!c.valid) return;
+    auto depth = [&](const float *p) { return c.r[6] * p[0] + c.r[7] * p[1] + c.r[8] * p[2] + c.t[2]; };
+    auto lum = [](uint32_t v) { return (float)std::max(v & 255, std::max((v >> 8) & 255, (v >> 16) & 255)); };
+    auto material = [](const ScenePrim &p) { return (uint64_t)p.texpage << 32 | p.clut; };
+    auto painted = [](const ScenePrim &p) { return p.textured && !p.semi_trans && !p.raw_texture; };
+    float sum[40] = {}, n[40] = {};
+    for (const ScenePoly &q : polys) {
+        if (q.source != SCENE_SRC_STATIC || !painted(q.prim) || !q.close_z) continue;
+        float z = 0;
+        for (uint32_t k = 0; k < q.prim.nverts; k++) z += depth(q.pos[k]) / (float)q.prim.nverts;
+        const bool first = q.first_z > z * 1.3f, close = z > q.close_z * 1.3f;
+        for (uint32_t k = 0; k < q.prim.nverts; k++) {
+            auto add = [&](float far_z, uint32_t far, float near_z, uint32_t near_) {
+                if (lum(near_) < 24) return;
+                const int i = step_of(far_z);
+                sum[i] += std::min(lum(far) / lum(near_), 1.2f) * left(near_z);
+                n[i]++;
+            };
+            if (first) add(q.first_z, q.first[k], z, q.drawn[k]);
+            if (close) add(z, q.drawn[k], q.close_z, q.close[k]);
+        }
+        if (left(z) < 0.9f) continue;
+        Paint &t = paint_[material(q.prim)];
+        t.n = std::min(t.n + 1, 400.0f);
+        for (int j = 0; j < 3; j++) {
+            float v = 0;
+            for (uint32_t k = 0; k < q.prim.nverts; k++) v += (float)((q.drawn[k] >> (8 * j)) & 255) / (float)q.prim.nverts;
+            t.rgb[j] += (v - t.rgb[j]) / t.n;
+        }
+    }
+    for (int i = 0; i < 40; i++) {
+        if (n[i] < 4) continue;
+        Dim &d = dim_[i];
+        d.seen += (sum[i] / n[i] - d.seen) * std::max(1 / (d.n + 1), 0.02f);
+        d.n++;
+    }
+    /* It only gets darker with distance, and stays so where nothing is known. */
+    float least = 1;
+    for (Dim &d : dim_) {
+        if (d.n > 10) least = std::min(least, d.seen);
+        d.left = least;
+    }
+    if (least > 0.7f) return;
+    auto relight = [&](ScenePoly &q, bool known, const uint32_t *drawn, float at) {
+        if (!painted(q.prim)) return;
+        const auto t = paint_.find(material(q.prim));
+        const float cl = known ? left(q.close_z) : 0;
+        for (uint32_t k = 0; k < q.prim.nverts; k++) {
+            const float l = left(at > 0 ? at : depth(q.pos[k])), w = std::min((1 - l) * 1.25f, 1.0f);
+            uint32_t out = drawn[k] & 0xFF000000u;
+            for (int j = 0; j < 3; j++) {
+                const float now = (float)((drawn[k] >> (8 * j)) & 255) / std::max(l, 0.2f);
+                float then = now;
+                if (cl > 0.5f) then = (float)((q.close[k] >> (8 * j)) & 255) / cl;
+                else if (t != paint_.end()) then = t->second.rgb[j];
+                /* Half: what is far stays dim. */
+                const float was = (float)((drawn[k] >> (8 * j)) & 255);
+                out |= (uint32_t)std::min(std::max(was, was + (then * 0.5f - was) * w), 255.0f) << (8 * j);
+            }
+            q.prim.rgb[k] = out;
+        }
+    };
+    for (ScenePoly &q : polys) {
+        const bool known = q.source == SCENE_SRC_STATIC && q.close_z > 0;
+        if (q.source & SCENE_SRC_STATIC) relight(q, known, q.drawn, 0);
+    }
+    for (ScenePoly &q : pieces) relight(q, false, q.drawn, 0);
+    for (auto &m : memory_)
+        if (m.second.last_seen != frame_) relight(m.second, true, m.second.close, m.second.close_z);
 }
 
 /* A remembered polygon is gone when the game shows something behind it, inside
@@ -710,6 +813,7 @@ void SceneWorld::prune(const SceneFrame &f) {
                 if (x >= 0 && y >= 0 && x < kW && y < kH) gone = m[2] < front[(int)y * kW + (int)x] * 1.03f + 16;
             }
         }
+        q.away |= gone;
         if (gone && ++q.misses > 3) it = memory_.erase(it);
         else ++it;
     }
@@ -747,6 +851,23 @@ void SceneWorld::whole() {
         *t = triple(e1, d) / nn;
         return *s > -0.04f && *t > -0.04f && *s + *t < 1.04f;
     };
+    const float eye[3] = {eye_of(camera, 0), eye_of(camera, 1), eye_of(camera, 2)};
+    auto through = [&](const ScenePoly &m, const uint8_t *q, const ScenePoly &o, uint32_t k) {
+        const float *a = m.pos[q[0]], *b = m.pos[q[1]], *c = m.pos[q[2]];
+        float e1[3], e2[3], n[3], top = 0, low = 0, x[3];
+        for (int j = 0; j < 3; j++) { e1[j] = b[j] - a[j]; e2[j] = c[j] - a[j]; }
+        n[0] = e1[1] * e2[2] - e1[2] * e2[1];
+        n[1] = e1[2] * e2[0] - e1[0] * e2[2];
+        n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+        for (int j = 0; j < 3; j++) { top += n[j] * (a[j] - eye[j]); low += n[j] * (o.pos[k][j] - eye[j]); }
+        if (top * low <= 0 || std::fabs(top - low) > 0.2f * std::fabs(low)) return false;
+        for (int j = 0; j < 3; j++) x[j] = eye[j] + (o.pos[k][j] - eye[j]) * top / low;
+        float off, s, t;
+        if (!inside(a, b, c, x, &off, &s, &t)) return true;
+        const float u = m.prim.u[q[0]] + s * (m.prim.u[q[1]] - m.prim.u[q[0]]) + t * (m.prim.u[q[2]] - m.prim.u[q[0]]);
+        const float v = m.prim.v[q[0]] + s * (m.prim.v[q[1]] - m.prim.v[q[0]]) + t * (m.prim.v[q[2]] - m.prim.v[q[0]]);
+        return std::fabs(u - o.prim.u[k]) < 12 && std::fabs(v - o.prim.v[k]) < 12;
+    };
     std::vector<ScenePoly> kept;
     std::vector<uint64_t> drawn;
     for (const ScenePoly &o : polys) {
@@ -771,6 +892,11 @@ void SceneWorld::whole() {
                     const float mu = m.prim.u[q[0]] + s * (m.prim.u[q[1]] - m.prim.u[q[0]]) + t * (m.prim.u[q[2]] - m.prim.u[q[0]]);
                     const float mv = m.prim.v[q[0]] + s * (m.prim.v[q[1]] - m.prim.v[q[0]]) + t * (m.prim.v[q[2]] - m.prim.v[q[0]]);
                     if (std::fabs(mu - u) > 6 || std::fabs(mv - v) > 6) continue;
+                    /* Seen through the piece's own corners it must be at their
+                     * depth and have their texture: one at a slant is another. */
+                    bool same = true;
+                    for (uint32_t k = 0; same && k < o.prim.nverts; k++) same = through(m, q, o, k);
+                    if (!same) continue;
                     found = true;
                     if (m.last_seen != frame_) {
                         m.last_seen = frame_;
