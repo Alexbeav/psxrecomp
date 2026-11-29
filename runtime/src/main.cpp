@@ -101,6 +101,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "display_scanout.h"
 #include "pgxp.h"
 #include "pgxp_session.h"
+#include "scene_live.h"
 #include "scene_capture.h"
 #include "interrupts.h"
 #include "psx_video_timing.h"
@@ -472,6 +473,14 @@ extern "C" uint8_t  psx_guest_read_byte(uint32_t addr);
 /* ---- SDL state ---- */
 extern "C" {
 SDL_Window* sdl_window = nullptr;
+/* The window of the game for scene_live.cpp: its HWND, or null. */
+void* psx_host_native_window(void) {
+#if defined(PSX_SDL3) && defined(_WIN32)
+    if (sdl_window)
+        return SDL_GetPointerProperty(SDL_GetWindowProperties(sdl_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+#endif
+    return nullptr;
+}
 }
 static PsxWindowFullscreen s_window_fullscreen;
 static SDL_Renderer* sdl_renderer;
@@ -4938,6 +4947,7 @@ static void teardown_game_session_keep_lobby(void) {
     }
     if (s_drc_ready) { rab_free(&s_drc); s_drc_ready = false; }
     close_controller();
+    scene_live_stop();
     if (g_vk_active) {
         vk_renderer_shutdown();
         g_vk_active = false;

@@ -2045,6 +2045,12 @@ add_executable(sio_nymashock_dualshock_test tests/test_sio_nymashock_dualshock.c
     target_include_directories(scene_capture_test PRIVATE include ${PSXRECOMP_ROOT}/recompiler/lib/toml11)
     add_test(NAME scene_capture_test COMMAND scene_capture_test)
 
+    # World reconstruction on top of it (scene_world.h): camera, positions,
+    # in-between frames, remembered level, corners without a record.
+    add_executable(scene_world_test tests/test_scene_world.cpp src/scene_world.cpp)
+    target_include_directories(scene_world_test PRIVATE include)
+    add_test(NAME scene_world_test COMMAND scene_world_test)
+
     # PGXP value-propagation engine (docs/ENHANCEMENTS.md G1.2/G1.3): shadow
     # load/store/COP2 roundtrips, half-word semantics, validate-on-read
     # (foreign overwrite + DMA-overwrite rejection), MOVE/repack arithmetic,

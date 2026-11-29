@@ -61,6 +61,10 @@ struct State {
     bool in_ot = false;
     uint32_t vblank_open = 0, stale = 0, ambiguous = 0;
     uint16_t draw_mode = 0;                                 /* last GP0(E1) */
+    uint32_t tex_window = 0;                                /* last GP0(E2) */
+    int16_t off_x = 0, off_y = 0;                           /* last GP0(E5) */
+    int16_t clip[4] = {0, 0, 1023, 511};                    /* last GP0(E3/E4) */
+    SceneFrameSink sink = nullptr;
 
     /* last closed frame */
     std::vector<ScenePrim> f_prims;
@@ -223,11 +227,13 @@ void scene_capture_reset(void) {
     const uint32_t window = s.window;
     const std::string game = s.adapter_game;
     const uint32_t vb = s.vblank;
+    const SceneFrameSink sink = s.sink;
     s.~State();
     new (&s) State();
     s.window = window;
     s.adapter_game = game;
     s.vblank = vb;
+    s.sink = sink;
 }
 
 void scene_capture_set_link_window(uint32_t vblanks) {
@@ -317,7 +323,14 @@ void scene_capture_gp0(const uint32_t *w, uint32_t count, uint32_t src_addr) {
     if (!w || count == 0) return;
     State &s = S();
     const uint8_t op = (uint8_t)(w[0] >> 24);
-    if (op == 0xE1) { s.draw_mode = (uint16_t)(w[0] & 0x3FFFu); return; }
+    switch (op) {
+        case 0xE1: s.draw_mode = (uint16_t)(w[0] & 0x3FFFu); return;
+        case 0xE2: s.tex_window = w[0] & 0xFFFFFu; return;
+        case 0xE3: s.clip[0] = (int16_t)(w[0] & 0x3FF); s.clip[1] = (int16_t)((w[0] >> 10) & 0x1FF); return;
+        case 0xE4: s.clip[2] = (int16_t)(w[0] & 0x3FF); s.clip[3] = (int16_t)((w[0] >> 10) & 0x1FF); return;
+        case 0xE5: s.off_x = (int16_t)sext11(w[0]); s.off_y = (int16_t)sext11(w[0] >> 11); return;
+        default: break;
+    }
     if (op < 0x20 || op > 0x7F) return;
     if (s.prims.size() >= kMaxFramePrims) return;
     if (s.prims.empty()) s.vblank_open = s.vblank;
@@ -331,6 +344,11 @@ void scene_capture_gp0(const uint32_t *w, uint32_t count, uint32_t src_addr) {
     p.semi_trans = (op >> 1) & 1;
     p.raw_texture = op & 1;
     p.texpage = s.draw_mode;
+    p.tex_window = s.tex_window;
+    p.off_x = s.off_x; p.off_y = s.off_y;
+    p.clip_x0 = s.clip[0]; p.clip_y0 = s.clip[1];
+    p.clip_x1 = s.clip[2]; p.clip_y1 = s.clip[3];
+    for (uint32_t &c : p.rgb) c = w[0] & 0xFFFFFFu;
     for (uint32_t &vid : p.vertex) vid = SCENE_NO_VERTEX;
 
     uint32_t vw[SCENE_PRIM_MAX_VERTS] = {};
@@ -342,10 +360,11 @@ void scene_capture_gp0(const uint32_t *w, uint32_t count, uint32_t src_addr) {
         p.textured = (op >> 2) & 1;
         p.nverts = (op & 0x08) ? 4 : 3;
         for (uint32_t k = 0; k < p.nverts; k++) {
-            if (p.gouraud && k > 0) i++;
+            if (p.gouraud && k > 0) p.rgb[k] = word(i++) & 0xFFFFFFu;
             vw[k] = word(i++);
             if (p.textured) {
                 const uint32_t uv = word(i++);
+                p.u[k] = (uint8_t)uv; p.v[k] = (uint8_t)(uv >> 8);
                 if (k == 0) p.clut = (uint16_t)(uv >> 16);
                 if (k == 1) p.texpage = (uint16_t)(uv >> 16);
             }
@@ -356,12 +375,26 @@ void scene_capture_gp0(const uint32_t *w, uint32_t count, uint32_t src_addr) {
         p.nverts = 2;
         vw[0] = word(1);
         vw[1] = word(p.gouraud ? 3 : 2);
+        if (p.gouraud) p.rgb[1] = word(2) & 0xFFFFFFu;
     } else {                                            /* rectangle */
         p.kind = SCENE_PRIM_RECT;
         p.textured = (op >> 2) & 1;
         p.nverts = 1;
         vw[0] = word(1);
-        if (p.textured) p.clut = (uint16_t)(word(2) >> 16);
+        if (p.textured) {
+            const uint32_t uv = word(2);
+            p.clut = (uint16_t)(uv >> 16);
+            p.u[0] = (uint8_t)uv; p.v[0] = (uint8_t)(uv >> 8);
+        }
+        switch (op & 0x18) {
+            case 0x08: p.w = p.h = 1; break;
+            case 0x10: p.w = p.h = 8; break;
+            case 0x18: p.w = p.h = 16; break;
+            default: {
+                const uint32_t wh = word(p.textured ? 3 : 2);
+                p.w = (uint16_t)(wh & 0x3FF); p.h = (uint16_t)((wh >> 16) & 0x1FF);
+            }
+        }
     }
     for (uint32_t k = 0; k < p.nverts; k++) {
         p.x[k] = (int16_t)sext11(vw[k]);
@@ -373,7 +406,10 @@ void scene_capture_gp0(const uint32_t *w, uint32_t count, uint32_t src_addr) {
 
 void scene_capture_vblank(void) {
     State &s = S();
-    if (!s.prims.empty()) close_frame(s);
+    if (!s.prims.empty()) {
+        close_frame(s);
+        if (s.sink) s.sink();
+    }
     s.vblank++;
 }
 
@@ -401,6 +437,8 @@ void scene_capture_frame_boundary(uint64_t frame) {
 void scene_capture_stats(SceneCaptureStats *out) {
     if (out) *out = S().f_stats;
 }
+
+void scene_capture_set_frame_sink(SceneFrameSink sink) { S().sink = sink; }
 
 uint32_t scene_capture_frame_prims(const ScenePrim **out) {
     if (out) *out = S().f_prims.data();

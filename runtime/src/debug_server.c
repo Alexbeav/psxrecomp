@@ -42,6 +42,7 @@
 #include "psx_disasm.h"
 #endif
 #include "scene_capture.h"
+#include "scene_live.h"
 #include "dma.h"
 #include "gpu.h"
 #include "gpu_hd_textures.h"
@@ -5593,6 +5594,21 @@ static void handle_scene_capture(int id, const char *json)
              s.rects_linked, s.vertices, s.transforms, s.objects,
              s.ot_walks, s.draw_calls, s.stale_links, s.ambiguous_links,
              (unsigned long long)s.projections_total, (unsigned long long)s.transforms_total);
+}
+
+/* scene_live — the live scene renderer (scene_live.h). Optional field:
+ * "shot":"<file.bmp>" writes the next picture it presents. */
+static void handle_scene_live(int id, const char *json)
+{
+    char path[1024];
+    if (json_get_str(json, "shot", path, (int)sizeof(path)) && path[0]) scene_live_shot(path);
+    SceneLiveStats s;
+    scene_live_stats(&s);
+    send_fmt("{\"id\":%d,\"ok\":true,\"running\":%d,\"visible\":%d,\"width\":%d,\"height\":%d,"
+             "\"updates\":%u,\"presents\":%u,\"polys\":%u,\"flat\":%u,\"remembered\":%u,\"lights\":%u,"
+             "\"fps\":%.1f,\"update_ms\":%.2f,\"present_ms\":%.2f,\"error\":\"%s\"}",
+             id, s.running, s.visible, s.width, s.height, s.updates, s.presents, s.polys, s.flat,
+             s.remembered, s.lights, s.fps, s.update_ms, s.present_ms, s.error);
 }
 
 /* scene_dump — page through the last closed frame:
@@ -17055,6 +17071,7 @@ static const CmdEntry s_commands[] = {
     { "geom_correction",   handle_geom_correction },
     { "scene_capture",     handle_scene_capture },
     { "scene_dump",        handle_scene_dump },
+    { "scene_live",        handle_scene_live },
     { "pgxp",              handle_pgxp },
     { "surface_status",      handle_surface_status },
     { "gp0_inject",          handle_gp0_inject },
@@ -18200,6 +18217,8 @@ void debug_server_poll(void)
 
 void debug_server_record_frame(void)
 {
+    scene_record_arm_from_env();
+    scene_live_test_from_env();
     if (s_fmv_quiet) {
         s_history_count = s_frame_count + 1;
         s_frame_count++;
