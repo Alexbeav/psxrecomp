@@ -109,13 +109,18 @@ returns its counters; with `"shot":"<file.bmp>"` it writes the next picture.
 
 `PSX_SCENE_LIVE_TEXTURES="<folder>"` writes every texture of such a run to
 `<name>.bmp`. `tools/scene_view/remix_materials.py` makes a Remix mod from them:
-relief and shine guessed from each texture's light and dark, and smooth rippled
-water for the names listed. Set `rtx.enableReplacementAssets = True`. Both are
-made from the player's own game and are not shared.
+relief and shine guessed from each texture's light and dark, and clear water for
+the sheet below. Set `rtx.enableReplacementAssets = True`. Both are made from
+the player's own game and are not shared.
 
-Water, Metal Gear Solid (USA) dock: A35D2F347E1FAB40 B9860508E0A01AE2
-BDD5A10FE5DCD1E5 DFF73339FE2FFE49 E7F28E8DD3246DEA BB61BD02C9A65D54
-C7FEA59F3AB7E02B.
+## Water
+
+Near-level see-through level surfaces below the eye are taken as water, and a
+flat sheet is laid over each pool of them (option `water`). Its texture is
+always `5D800C039ABA17ED`, so one material serves every game; `rtx.conf` names
+it in `rtx.animatedWaterTextures` for moving waves. Without the material it is
+a plain tinted sheet. Seen in Metal Gear Solid (USA); Alien Resurrection has
+no such pool in the recorded part.
 
 ## Measured
 
@@ -135,4 +140,5 @@ window, resizing, and the options in the menu.
 - Remix 1.6.1 did not start on NVIDIA driver 610.88 and asks for 616.92; the
   older build tested does.
 - Lines are not path traced.
-- Animated surfaces such as water are not recognised; their names are listed.
+- Any other large level see-through surface, such as glass floors, also counts as
+  water; set the option off there.
