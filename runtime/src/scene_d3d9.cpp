@@ -195,7 +195,15 @@ DWORD diffuse(const ScenePrim &p, uint32_t k, float vertex_color, bool twice) {
         gg = std::min(gg * 2, 255u);
         b = std::min(b * 2, 255u);
     }
-    const uint32_t a = p.semi_trans && !p.textured ? semi_alpha((p.texpage >> 5) & 3) : 255;
+    uint32_t a = p.semi_trans && !p.textured ? semi_alpha((p.texpage >> 5) & 3) : 255;
+    if (twice && p.semi_trans && p.textured && (p.texpage >> 5 & 1)) {
+        /* What adds light: Remix takes its strength from the alpha alone. */
+        const uint32_t most = std::max({r, gg, b, 1u});
+        a = (uint32_t)(255 * std::pow((float)most / 255, 1.4f));
+        r = r * 255 / most;
+        gg = gg * 255 / most;
+        b = b * 255 / most;
+    }
     return (a << 24) | (r << 16) | (gg << 8) | b;
 }
 
