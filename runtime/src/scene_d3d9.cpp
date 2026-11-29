@@ -28,7 +28,16 @@ constexpr DWORD kFvf = D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1;
 
 struct Light { float lum, rgb[3], pos[3], normal[3], reach = 0; };
 
-struct TexKey { uint32_t page, clut, window; };
+/* x, y and size of the part of a page a polygon samples: what else lies on the
+ * page comes and goes without changing the texture. */
+struct Cell { uint32_t x, y, n; };
+struct TexKey {
+    uint32_t page, clut, window;
+    Cell cell;
+    std::tuple<uint64_t, uint32_t, uint32_t> id() const {
+        return std::make_tuple((uint64_t)page << 32 | clut, window, cell.x << 20 | cell.y << 10 | cell.n);
+    }
+};
 struct Texture { IDirect3DTexture9 *tex; uint32_t last_use; };
 
 struct Piece { uint64_t key; const ScenePoly *q; };
@@ -50,7 +59,7 @@ struct Device {
     uint32_t frame = 0;
     std::vector<uint16_t> vram;                       /* of the last update */
     uint32_t changed[32] = {};                        /* update each 64x256 block last changed */
-    std::map<std::pair<uint64_t, uint32_t>, Decoded> decoded;
+    std::map<std::tuple<uint64_t, uint32_t, uint32_t>, Decoded> decoded;
     D3DPRESENT_PARAMETERS pp{};
     std::unordered_map<uint64_t, Texture> textures;   /* content hash -> texture */
     uint32_t update = 0;
@@ -76,7 +85,7 @@ uint32_t to_argb(uint16_t p, uint32_t semi) {
     return (a << 24) | (r << 16) | (gg << 8) | b;
 }
 
-/* Decodes the 256x256 page the primitive samples, with its palette. */
+/* Decodes the part of the page the primitive samples, with its palette. */
 IDirect3DTexture9 *texture_for(const SceneFrame &f, const TexKey &k) {
     static std::vector<uint32_t> px(256 * 256);
     const uint32_t px0 = (k.page & 15) * 64, py0 = ((k.page >> 4) & 1) * 256;
@@ -88,7 +97,8 @@ IDirect3DTexture9 *texture_for(const SceneFrame &f, const TexKey &k) {
     uint32_t blocks = 0;
     for (uint32_t i = 0; i < (depth == 0 ? 1u : depth == 1 ? 2u : 4u); i++)
         blocks = std::max(blocks, g.changed[(py0 ? 16 : 0) + (((k.page & 15) + i) & 15)]);
-    const std::pair<uint64_t, uint32_t> id((uint64_t)k.page << 32 | k.clut, k.window);
+    const auto id = k.id();
+    const uint32_t n = k.cell.n;
     const uint32_t entries = depth == 0 ? 16 : depth == 1 ? 256 : 0;
     std::vector<uint16_t> clut(entries);
     for (uint32_t i = 0; i < entries; i++) clut[i] = f.vram[cy * 1024 + ((cx + i) & 1023)];
@@ -100,9 +110,10 @@ IDirect3DTexture9 *texture_for(const SceneFrame &f, const TexKey &k) {
             return t->second.tex;
         }
     }
-    uint64_t hash = 1469598103934665603ull;
-    for (uint32_t v = 0; v < 256; v++)
-        for (uint32_t u = 0; u < 256; u++) {
+    uint64_t hash = 1469598103934665603ull ^ n;
+    for (uint32_t y = 0; y < n; y++)
+        for (uint32_t x = 0; x < n; x++) {
+            const uint32_t u = k.cell.x + x, v = k.cell.y + y;
             const uint32_t tu = (u & ~mx) | (ox & mx), tv = (v & ~my) | (oy & my);
             const uint16_t *row = f.vram + ((py0 + tv) & 511) * 1024;
             uint16_t t;
@@ -116,7 +127,7 @@ IDirect3DTexture9 *texture_for(const SceneFrame &f, const TexKey &k) {
                 t = row[(px0 + tu) & 1023];
             }
             const uint32_t c = to_argb(t, semi);
-            px[v * 256 + u] = c;
+            px[y * n + x] = c;
             hash = (hash ^ c) * 1099511628211ull;
         }
     auto it = g.textures.find(hash);
@@ -126,32 +137,32 @@ IDirect3DTexture9 *texture_for(const SceneFrame &f, const TexKey &k) {
         return it->second.tex;
     }
     IDirect3DTexture9 *tex = nullptr;
-    if (FAILED(g.dev->CreateTexture(256, 256, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr))) return nullptr;
+    if (FAILED(g.dev->CreateTexture(n, n, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr))) return nullptr;
     D3DLOCKED_RECT lr;
     if (SUCCEEDED(tex->LockRect(0, &lr, nullptr, 0))) {
-        for (uint32_t v = 0; v < 256; v++)
-            std::memcpy((char *)lr.pBits + v * lr.Pitch, &px[v * 256], 1024);
+        for (uint32_t y = 0; y < n; y++)
+            std::memcpy((char *)lr.pBits + y * lr.Pitch, &px[y * n], n * 4);
         tex->UnlockRect(0);
     }
     g.textures[hash] = {tex, g.update};
     g.decoded[id] = {tex, hash, g.update, std::move(clut)};
     if (g.dump[0]) {
         char path[600];
-        std::snprintf(path, sizeof path, "%s/%016llX.bmp", g.dump, (unsigned long long)XXH3_64bits(px.data(), 256 * 256 * 4));
+        std::snprintf(path, sizeof path, "%s/%016llX.bmp", g.dump, (unsigned long long)XXH3_64bits(px.data(), n * n * 4));
         if (FILE *o = std::fopen(path, "wb")) {
             BITMAPFILEHEADER fh{};
             BITMAPINFOHEADER bh{};
             bh.biSize = sizeof bh;
-            bh.biWidth = 256;
-            bh.biHeight = -256;
+            bh.biWidth = (LONG)n;
+            bh.biHeight = -(LONG)n;
             bh.biPlanes = 1;
             bh.biBitCount = 32;
             fh.bfType = 0x4D42;
             fh.bfOffBits = sizeof fh + sizeof bh;
-            fh.bfSize = fh.bfOffBits + 256 * 256 * 4;
+            fh.bfSize = fh.bfOffBits + n * n * 4;
             std::fwrite(&fh, sizeof fh, 1, o);
             std::fwrite(&bh, sizeof bh, 1, o);
-            std::fwrite(px.data(), 4, 256 * 256, o);
+            std::fwrite(px.data(), 4, n * n, o);
             std::fclose(o);
         }
     }
@@ -164,7 +175,7 @@ DWORD diffuse(const ScenePrim &p, uint32_t k, float vertex_color, bool twice) {
     if (p.textured && p.raw_texture) return twice ? 0xFFFFFFFFu : 0xFF808080u;
     const uint32_t c = p.rgb[k];
     uint32_t r = c & 255, gg = (c >> 8) & 255, b = (c >> 16) & 255;
-    if (p.textured && vertex_color < 1) {
+    if (p.textured && !p.semi_trans && vertex_color < 1) {
         auto blend = [&](uint32_t v) { return (uint32_t)(128 + ((float)v - 128) * vertex_color); };
         r = blend(r);
         gg = blend(gg);
@@ -202,17 +213,31 @@ void set_stages(bool textured, bool twice) {
     d->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
 }
 
-TexKey key_of(const ScenePrim &p) {
-    return {p.texpage & 0x19Fu, p.clut, (p.tex_window & 0xFFFFF) | (p.semi_trans ? 0x80000000u | (uint32_t)((p.texpage >> 5) & 3) << 29 : 0u)};
+Cell cell_of(const ScenePrim &p) {
+    if (p.kind != SCENE_PRIM_POLY || (p.tex_window & 0xFFFFF)) return {0, 0, 256};
+    uint32_t u0 = 255, u1 = 0, v0 = 255, v1 = 0;
+    for (uint32_t i = 0; i < p.nverts; i++) {
+        u0 = std::min<uint32_t>(u0, p.u[i]);
+        u1 = std::max<uint32_t>(u1, p.u[i]);
+        v0 = std::min<uint32_t>(v0, p.v[i]);
+        v1 = std::max<uint32_t>(v1, p.v[i]);
+    }
+    for (uint32_t n = 32; n < 256; n *= 2)
+        if (u0 / n == u1 / n && v0 / n == v1 / n) return {u0 / n * n, v0 / n * n, n};
+    return {0, 0, 256};
 }
 
-/* A page is decoded once per frame however many polygons sample it. */
+TexKey key_of(const ScenePrim &p) {
+    return {p.texpage & 0x19Fu, p.clut, (p.tex_window & 0xFFFFF) | (p.semi_trans ? 0x80000000u | (uint32_t)((p.texpage >> 5) & 3) << 29 : 0u), cell_of(p)};
+}
+
+/* A part is decoded once per frame however many polygons sample it. */
 struct FrameTextures {
     const SceneFrame &f;
-    std::map<std::pair<uint64_t, uint32_t>, IDirect3DTexture9 *> have;
+    std::map<std::tuple<uint64_t, uint32_t, uint32_t>, IDirect3DTexture9 *> have;
     IDirect3DTexture9 *get(const ScenePrim &p) {
         const TexKey k = key_of(p);
-        auto r = have.emplace(std::make_pair((uint64_t)k.page << 32 | k.clut, k.window), nullptr);
+        auto r = have.emplace(k.id(), nullptr);
         if (r.second) r.first->second = texture_for(f, k);
         return r.first->second;
     }
@@ -307,7 +332,12 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
         }
     std::memcpy(g.vram.data(), f.vram, 1024 * 512 * 2);
     SceneWorld &world = g.world;
+    const uint32_t levels = world.levels;
     world.update(f);
+    if (world.levels != levels) {
+        g.lights.clear();
+        g.room = 0;
+    }
     const SceneCamera &c = world.camera;
     const float s = o->unit_scale / c.k, W = (float)f.display_w, Hh = (float)f.display_h;
     const float fy[3] = {1, -1, 1};
@@ -548,6 +578,8 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
     d->SetRenderState(D3DRS_COLORVERTEX, TRUE);
     d->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
     d->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+    d->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+    d->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
 
     std::vector<D3DLIGHT9> lights;
     auto add_light = [&](const float *pos, const float *rgb, float gain, float range, bool directional, float unit = 100) {
@@ -587,10 +619,12 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
             auto emit = [&](const ScenePoly &q) {
                 const ScenePrim &p = q.prim;
                 const uint16_t base = (uint16_t)vtx.size();
+                const Cell part = cell_of(p);
                 for (uint32_t k = 0; k < p.nverts; k++) {
                     float x[3];
                     for (int j = 0; j < 3; j++) x[j] = (q.from[k][j] + (q.pos[k][j] - q.from[k][j]) * alpha) * s;
-                    vtx.push_back({x[0], -x[1], x[2], diffuse(p, k, o->vertex_color, lit), (p.u[k] + 0.5f) / 256.0f, (p.v[k] + 0.5f) / 256.0f});
+                    vtx.push_back({x[0], -x[1], x[2], diffuse(p, k, o->vertex_color, lit), ((float)p.u[k] - (float)part.x + 0.5f) / (float)part.n,
+                                   ((float)p.v[k] - (float)part.y + 0.5f) / (float)part.n});
                 }
                 static const uint8_t kIdx[2][3] = {{0, 1, 2}, {1, 3, 2}};
                 for (uint32_t t = 0; t + 2 < p.nverts; t++, salt >>= 1) {
@@ -625,6 +659,19 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
         d->SetRenderState(D3DRS_ZENABLE, FALSE);
         d->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
         const float sy = g.h / Hh, sx = sy * (guest_aspect * Hh / W), x0 = (g.w - W * sx) * 0.5f;
+        /* Remix traces at the first such draw and loses it: an unseen one. */
+        if (!world.flat.empty()) {
+            Vtx q[3] = {};
+            q[1].x = q[2].y = 2;
+            set_stages(false, lit);
+            d->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+            d->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+            d->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+            d->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+            d->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+            d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+            d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, q, sizeof(Vtx));
+        }
         for (size_t i = 0; i < world.flat.size(); i++) {
             const ScenePrim &p = world.flat[i];
             Vtx q[4] = {};
@@ -642,11 +689,12 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
                     q[k].c = diffuse(p, 0, 1, lit);
                 }
             } else {
+                const Cell part = cell_of(p);
                 for (int k = 0; k < n; k++) {
                     q[k].x = p.x[k];
                     q[k].y = p.y[k];
-                    q[k].u = (p.u[k] + 0.5f) / 256.0f;
-                    q[k].v = (p.v[k] + 0.5f) / 256.0f;
+                    q[k].u = ((float)p.u[k] - (float)part.x + 0.5f) / (float)part.n;
+                    q[k].v = ((float)p.v[k] - (float)part.y + 0.5f) / (float)part.n;
                     q[k].c = diffuse(p, (uint32_t)k, 1, lit);
                 }
             }
@@ -678,8 +726,23 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
             set_stages(p.textured != 0, lit);
             if (p.textured) d->SetTexture(0, g.flat_tex[i]);
             set_blend(p);
-            if (p.kind == SCENE_PRIM_LINE) d->DrawPrimitiveUP(D3DPT_LINELIST, 1, q, sizeof(Vtx));
-            else d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, (UINT)n - 2, q, sizeof(Vtx));
+            if (p.kind == SCENE_PRIM_LINE) {
+                /* As thick as a pixel of the game's picture. */
+                const float dx = q[1].x - q[0].x, dy = q[1].y - q[0].y, len = std::max(std::sqrt(dx * dx + dy * dy), 1e-3f);
+                const float nx = -dy / len * sy * 0.5f, ny = dx / len * sy * 0.5f;
+                q[2] = q[0];
+                q[3] = q[1];
+                q[0].x -= nx; q[0].y -= ny;
+                q[1].x -= nx; q[1].y -= ny;
+                q[2].x += nx; q[2].y += ny;
+                q[3].x += nx; q[3].y += ny;
+                for (Vtx &e : q) {
+                    e.x += sx * 0.5f;
+                    e.y += sy * 0.5f;
+                }
+                n = 4;
+            }
+            d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, (UINT)n - 2, q, sizeof(Vtx));
         }
     }
     d->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
@@ -688,9 +751,9 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
     return SUCCEEDED(hr);
 }
 
-extern "C" int scene_d3d9_read(uint32_t *out, int front) {
+extern "C" int scene_d3d9_read(uint32_t *out, int w, int h, int front) {
     IDirect3DDevice9 *d = g.dev;
-    if (!d) return 0;
+    if (!d || w != g.w || h != g.h) return 0;
     IDirect3DSurface9 *src = nullptr, *dst = nullptr;
     int ok = 0;
     if (SUCCEEDED(d->CreateOffscreenPlainSurface((UINT)g.w, (UINT)g.h, front ? D3DFMT_A8R8G8B8 : D3DFMT_X8R8G8B8,
