@@ -1265,8 +1265,11 @@ static inline void overlay_watch_note_write(uint32_t phys, uint32_t size) {
      * completely unknown/self-modifying code. This is deliberately a compact
      * page clear, not a capture: serializing snapshots from this universal
      * guest-store hook caused unbounded queues and multi-second stalls. CD DMA
-     * and periodic coherent capture remain the durable variant boundaries. */
-    if ((g_dirty_ram_exec_page_bitmap[pg >> 5] >> (pg & 31u)) & 1u) {
+     * and periodic coherent capture remain the durable variant boundaries.
+     * A store (at most one word) beside the executed words changes no bytes the
+     * evidence stands for: pages that mix code with its variables keep it. */
+    if (((g_dirty_ram_exec_page_bitmap[pg >> 5] >> (pg & 31u)) & 1u) &&
+        ((g_dirty_ram_exec_pc_bitmap[phys >> 7] >> ((phys >> 2) & 31u)) & 1u)) {
         uint32_t bitmap_word = pg * (4096u / 4u / 32u);
         memset(&g_dirty_ram_exec_pc_bitmap[bitmap_word], 0,
                (4096u / 4u / 32u) * sizeof(uint32_t));
