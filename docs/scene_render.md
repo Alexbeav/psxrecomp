@@ -15,6 +15,8 @@ default, every game, Windows only.
 | Smooth motion | Draws moments between game frames: the camera and the objects really move, pictures are not blended. Adds one game frame of delay to the picture. |
 | Frame limit | 30 to 360, or unlimited |
 | Fill the window | The 3D scene is as wide as the window; off keeps 4:3 |
+| Draw the sides | With Fill the window: the game is told its picture is wider, so it draws what lies beside it. Off in netplay. |
+| Clear the depth fog | Takes the fog that hides a short draw distance out of the game's colours. Off in netplay. |
 | Keep the level visible | Draws parts of the level the game showed before and dropped for distance |
 | Light strength, Baked shading | Path traced only |
 
@@ -56,9 +58,18 @@ the picture, so it is fitted per connected patch of one material.
 
 **Remembered level.** Level polygons keep their world position and are drawn
 when the game leaves them out: beyond its 4:3 picture or its distance. Pieces
-of a near polygon are replaced by the whole one when it is remembered. A
+of a near polygon are replaced by the whole one when it is remembered, in the
+colours of the pieces. A
 remembered polygon is forgotten when the game shows something behind it (an
 opened door), and is not drawn from its back.
+
+**Depth fog.** Games fade what is far with the GTE's depth cue. With `clear_fog`
+the colour steps of the GTE see no cue when the value came from a projection
+whose cue grows with depth; IR0 and MAC0 themselves stay as the hardware makes
+them, and a value the game loads itself (a flash, a fade) works as always. The
+game's own colours, and so the recovered lights, are then those close up. Plain
+draws a lighter fog of the same colour, full 2.5 times further out; path traced
+leaves fog to Remix. Not tried yet: plain fog on a game whose sky is 3D.
 
 **Dark of distance.** Many games paint what is far black to hide where the level
 ends. How dark at which depth is learnt from polygons seen from two depths, so
@@ -69,7 +80,12 @@ material. The lights are still fitted to the game's own colours.
 **Lights.** PS1 games paint light into vertex colours. Sphere lights start at
 the brightest spots and their strengths are fitted, per colour and in linear
 light, so that together they shine on the level as the painted shading says.
-The fit follows flashing alarms. How much of the painted shading stays on the
+At most 160 lights,
+nearest first. What is in view decides the lights that reach it; the others drift
+to the mean of those, so an alarm or a blackout reaches the whole room. Remix
+stops updating a light that does not move: `rtx.conf` needs
+`rtx.numFramesToKeepLights = 1000000` and `rtx.suppressLightKeeping = True`, or
+lights keep their first colour. How much of the painted shading stays on the
 surfaces as well is set by an exponent. Remix weakens vertex colours by default;
 `rtx.conf` turns that off (`vertexColorStrength`, `vertexColorIsBakedLighting`).
 
@@ -125,15 +141,17 @@ no such pool in the recorded part.
 ## Measured
 
 Alien Resurrection (Europe, SLES-02913) live, RTX Remix, 1280x720, RTX 3070,
-recorded input route, shaders cached: 117 to 148 presents a second in 3D
-scenes; one update cost 1.5 to 3 ms. The test machine ran the game itself below
+recorded input route, shaders cached: 105 to 129 presents a second in 3D
+scenes with 160 lights; one update cost 2.4 to 4.7 ms. Metal Gear Solid (USA):
+77 to 80 in the dock. The test machine ran the game itself below
 full speed. Not tested yet: the window inside a real game
 window, resizing, and the options in the menu.
 
 ## Known limits
 
 - A polygon the game never drew cannot be remembered: the distance grows as
-  the level is seen.
+  the level is seen, or with a draw distance mod for the game.
+- With Draw the sides or Clear the depth fog, recorded input can drift.
 - Some estimated corners miss and leave holes or slivers close to the camera.
 - Small far polygons are drawn from pixel positions; a few are linked wrongly
   until the camera comes closer.

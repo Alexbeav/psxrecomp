@@ -244,6 +244,8 @@ extern void     gte_set_display_aspect(int num, int den);
 /* Draws the picture narrower, so that games that reject what is beside it
  * draw more. For scene capture, whose records have it: 1, 1 is off. */
 extern void     gte_set_scene_squash(int num, int den);
+extern void     gte_set_scene_fog(int keep);
+extern int      gte_take_scene_fog(float *start, float *full, uint32_t *rgb);
 extern void     gte_ws_set_suppress(int on);  /* 8C: un-squash far backdrop draws */
 extern void     gte_ws_configure_dome_sites(const uint32_t* sites, int count);
 extern uint32_t gte_read_data(CPUState* cpu, uint8_t reg);

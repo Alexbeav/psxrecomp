@@ -654,7 +654,7 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
      * shading says. Each is scaled by what its surroundings lack or exceed. */
     if (!bright.empty() && !g.lights.empty()) {
         std::vector<std::array<float, 6>> sums(g.lights.size());
-        std::vector<float> share(g.lights.size());
+        std::vector<float> share(g.lights.size()), weight(g.lights.size());
         const size_t step = bright.size() / 400 + 1;
         for (size_t i = g.update % step; i < bright.size(); i += step) {
             const Light &q = bright[i];
@@ -673,19 +673,30 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
                 share[j] = unit2 / (d2 + unit2 * 0.1f) * facing / std::sqrt(d2 + 1e-6f);
                 for (int a = 0; a < 3; a++) shine[a] += share[j] * l.rgb[a];
             }
+            for (size_t j = 0; j < g.lights.size(); j++) weight[j] += share[j];
             for (size_t j = 0; j < g.lights.size(); j++)
                 for (int a = 0; share[j] > 0 && a < 3; a++) {
                     sums[j][a] += share[j] * q.rgb[a];
                     sums[j][3 + a] += share[j] * shine[a];
                 }
         }
-        for (size_t j = 0; j < g.lights.size(); j++)
-            for (int a = 0; a < 3; a++) {
-                if (sums[j][3 + a] < 1e-7f) continue;
-                const float by = std::sqrt(sums[j][a] / sums[j][3 + a]);
-                float &v = g.lights[j].rgb[a];
-                v = std::min(std::max(v * std::min(std::max(by, 0.6f), 1.6f), 1e-4f), 1.5f);
-            }
+        /* What is in view decides the strengths of the lights that reach it; the
+         * other lights drift to the mean of those, so that a change of mood (an
+         * alarm, a blackout) reaches the whole room. */
+        float seen = 0, mean[3] = {};
+        for (size_t j = 0; j < g.lights.size(); j++) {
+            seen += weight[j];
+            for (int a = 0; a < 3; a++) mean[a] += weight[j] * g.lights[j].rgb[a];
+        }
+        if (seen > 0) {
+            const float k = 0.05f * seen / (float)g.lights.size();
+            for (size_t j = 0; j < g.lights.size(); j++)
+                for (int a = 0; a < 3; a++) {
+                    float &v = g.lights[j].rgb[a];
+                    const float by = std::sqrt((sums[j][a] + k * mean[a] / seen) / (sums[j][3 + a] + k * v + 1e-9f));
+                    v = std::min(std::max(v * std::min(std::max(by, 0.7f), 1.4f), 1e-4f), 1.5f);
+                }
+        }
     }
     g.use = g.lights;
     std::vector<Light> &use = g.use;
@@ -871,6 +882,19 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
         add_light(o->lights[i].pos, o->lights[i].color, 1, o->lights[i].range, o->lights[i].directional != 0);
     for (const Light &l : g.use) add_light(l.pos, l.rgb, o->auto_light_gain, l.reach * 4, false, l.reach / 4);
 
+    if (o->fog_full > 0) {
+        /* Starts where the game starts it, full at two and a half times as far. */
+        const float from = o->fog_from * s, full = o->fog_full * s * 2.5f;
+        DWORD bits[2];
+        std::memcpy(&bits[0], &from, 4);
+        std::memcpy(&bits[1], &full, 4);
+        d->SetRenderState(D3DRS_FOGENABLE, TRUE);
+        d->SetRenderState(D3DRS_FOGCOLOR, o->fog_rgb);
+        d->SetRenderState(D3DRS_FOGTABLEMODE, D3DFOG_NONE);
+        d->SetRenderState(D3DRS_FOGVERTEXMODE, D3DFOG_LINEAR);
+        d->SetRenderState(D3DRS_FOGSTART, bits[0]);
+        d->SetRenderState(D3DRS_FOGEND, bits[1]);
+    }
     d->SetFVF(kFvf);
     size_t next_light = 0;
     for (int pass = 0; pass < 2; pass++)
@@ -957,6 +981,7 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
         d->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
         d->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
     }
+    d->SetRenderState(D3DRS_FOGENABLE, FALSE);
     /* Picture-space primitives in the order the game drew them. */
     if (o->draw_hud) {
         D3DMATRIX ortho{};

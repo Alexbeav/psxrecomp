@@ -45,6 +45,8 @@ struct Frame {
     uint32_t w = 0, h = 0, vblank = 0;
     double arrived = 0;
     float squash = 1;
+    float fog_from = 0, fog_full = 0;  /* SZ; full 0: no fog */
+    uint32_t fog_rgb = 0;
 };
 
 struct Live {
@@ -168,10 +170,13 @@ void render_thread() {
         d.aspect = o.wide && h > 0 ? (float)w / (float)h : 0;
         d.remember = o.remember;
         d.vertex_color = o.path_traced ? o.baked : 1.0f;
-        d.auto_lights = o.path_traced ? 64 : 0;
+        d.auto_lights = o.path_traced ? 160 : 0;
         d.auto_light_gain = o.light_gain;
         d.auto_light_range = 0;
         d.squash = cur.squash;
+        d.fog_from = cur.fog_from;
+        d.fog_full = o.path_traced ? 0 : cur.fog_full;
+        d.fog_rgb = cur.fog_rgb;
         d.water = o.path_traced && o.water;
         double t = now_s();
         if (fresh) {
@@ -281,6 +286,10 @@ void on_frame() {
     const float drawn = L.squash;
     L.squash = wide ? 2 / 3.0f : 1;
     gte_set_scene_squash(wide ? 2 : 1, wide ? 3 : 1);
+    float from = 0, full = 0;
+    uint32_t rgb = 0;
+    gte_take_scene_fog(&from, &full, &rgb);
+    gte_set_scene_fog(L.failed || !L.opt.no_fog || psx_mod_netplay_is_active());
     if (L.failed) return;
     if (!L.child) {
         if (!make_window()) return;
@@ -303,6 +312,9 @@ void on_frame() {
     b.transforms.assign(t, t + nt);
     b.vram.assign(vram, vram + 1024 * 512);
     b.squash = drawn;
+    b.fog_from = from;
+    b.fog_full = full;
+    b.fog_rgb = rgb;
     b.w = di.width;
     b.h = di.height;
     b.vblank = st.vblank_close;
@@ -328,6 +340,7 @@ void scene_live_stop(void) {
     Live &L = live();
     scene_capture_set_frame_sink(nullptr);
     gte_set_scene_squash(1, 1);
+    gte_set_scene_fog(1);
     L.squash = 1;
     L.quit = true;
     if (L.thread.joinable()) L.thread.join();
@@ -365,6 +378,7 @@ void scene_live_test_from_env(void) {
     o.baked = 0.35f;
     o.water = 1;
     o.sides = 1;
+    o.no_fog = 1;
     if (const char *to = std::getenv("PSX_SCENE_LIVE_TEXTURES")) scene_d3d9_dump_textures(to);
     live().own_window = true;
     scene_live_start(&o);
