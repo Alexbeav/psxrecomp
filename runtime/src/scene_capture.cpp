@@ -218,7 +218,7 @@ uint32_t link(State &s, uint32_t word) {
  * always the polygon's. Of the candidates, take the corners that lie closest
  * together, were projected close together and share a transform. */
 void disambiguate(State &s, ScenePrim &p) {
-    static const uint32_t kMost = 6;
+    static const uint32_t kMost = 8;
     const SceneVertex *c[SCENE_PRIM_MAX_VERTS][kMost];
     uint32_t n[SCENE_PRIM_MAX_VERTS] = {}, total = 1, corners[SCENE_PRIM_MAX_VERTS], used = 0;
     /* Around the edge: a quad is two triangles. */
@@ -353,6 +353,9 @@ void scene_capture_gte_project(const SceneGteProjection *p) {
             old->ambiguous = 1;
             v.ambiguous = 1;
             s.before[id % kVertexCap] = old->id;
+        } else if (old) {
+            /* The same point again: older ones under it stay candidates. */
+            s.before[id % kVertexCap] = s.before[old->id % kVertexCap];
         }
         it->second = id;
     } else {
