@@ -31,7 +31,7 @@ def normal(height, strength):
     return octa(-du / n, dv / n, 1 / n)
 
 src, out = sys.argv[1:3]
-water = set(x.upper() for x in sys.argv[3:])
+WATER = '5D800C039ABA17ED'    # the sheet scene_d3d9.cpp lays over water
 os.makedirs(out + '/t', exist_ok=True)
 mats = []
 for f in sorted(glob.glob(src + '/*.bmp')):
@@ -39,14 +39,8 @@ for f in sorted(glob.glob(src + '/*.bmp')):
     raw = np.frombuffer(open(f, 'rb').read()[54:], np.uint8)
     n = int(round((len(raw) / 4) ** .5))
     rgb = raw.reshape(n, n, 4)[:, :, 2::-1].astype(np.float32) / 255
-    if name in water:
-        r = np.random.default_rng(7); N = 128
-        fy, fx = np.meshgrid(np.fft.fftfreq(N) * N, np.fft.fftfreq(N) * N, indexing='ij')
-        k = np.hypot(fx, fy); amp = np.where((k > 1) & (k < 24), 1 / np.maximum(k, 1) ** 1.6, 0)
-        h = np.fft.ifft2(amp * np.exp(2j * np.pi * r.random((N, N)))).real; h /= h.std()
-        dds(f'{out}/t/{name}_n.dds', normal(h, 0.5), 49)
-        dds(f'{out}/t/{name}_r.dds', np.full((8, 8), .06, np.float32), 61)
-    else:
+    if name == WATER: continue
+    if 1:
         lum = rgb @ np.array([.3, .59, .11], np.float32)
         big = Image.fromarray((lum * 255).astype(np.uint8)).resize((n * 4, n * 4), Image.BICUBIC).filter(ImageFilter.GaussianBlur(2))
         h = np.asarray(big, np.float32) / 255
@@ -66,6 +60,29 @@ for f in sorted(glob.glob(src + '/*.bmp')):
                 uniform token info:mdl:sourceAsset:subIdentifier = "AperturePBR_Opacity"
                 asset inputs:normalmap_texture = @./t/{name}_n.dds@ (colorSpace = "raw")
                 asset inputs:reflectionroughness_texture = @./t/{name}_r.dds@ (colorSpace = "raw")
+                token outputs:out
+            }}
+        }}
+''')
+name = WATER
+r = np.random.default_rng(7); N = 128
+fy, fx = np.meshgrid(np.fft.fftfreq(N) * N, np.fft.fftfreq(N) * N, indexing='ij')
+k = np.hypot(fx, fy); amp = np.where((k > 1) & (k < 24), 1 / np.maximum(k, 1) ** 1.6, 0)
+h = np.fft.ifft2(amp * np.exp(2j * np.pi * r.random((N, N)))).real; h /= h.std()
+dds(f'{out}/t/{name}_n.dds', normal(h, 0.5), 49)
+mats.append(f'''        def Material "mat_{name}"
+        {{
+            token outputs:mdl:surface.connect = </RootNode/Looks/mat_{name}/Shader.outputs:out>
+            def Shader "Shader"
+            {{
+                uniform token info:implementationSource = "sourceAsset"
+                uniform asset info:mdl:sourceAsset = @AperturePBR_Translucent.mdl@
+                uniform token info:mdl:sourceAsset:subIdentifier = "AperturePBR_Translucent"
+                asset inputs:normalmap_texture = @./t/{name}_n.dds@ (colorSpace = "raw")
+                float inputs:ior_constant = 1.5
+                color3f inputs:transmittance_color = (0.95, 1, 1)
+                float inputs:thin_wall_thickness = 0.1
+                bool inputs:thin_walled = 1
                 token outputs:out
             }}
         }}

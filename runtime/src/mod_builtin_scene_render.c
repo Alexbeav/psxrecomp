@@ -36,6 +36,7 @@ static void scene_render_request(void) {
     o.smooth = text_is("smooth", "true");
     o.wide = text_is("wide", "true");
     o.remember = text_is("draw_distance", "true");
+    o.water = text_is("water", "true");
     o.max_fps = (uint32_t)number("limit", 0, 1000, 0);
     o.light_gain = (float)number("light", 1, 400, 100) * 0.03f;
     o.baked = (float)number("baked", 0, 100, 35) / 100.0f;
