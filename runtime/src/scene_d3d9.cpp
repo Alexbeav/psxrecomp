@@ -184,7 +184,8 @@ DWORD diffuse(const ScenePrim &p, uint32_t k, float vertex_color, bool twice) {
     const uint32_t c = p.rgb[k];
     uint32_t r = c & 255, gg = (c >> 8) & 255, b = (c >> 16) & 255;
     if (p.textured && !p.semi_trans && vertex_color < 1) {
-        auto blend = [&](uint32_t v) { return (uint32_t)(128 + ((float)v - 128) * vertex_color); };
+        /* Part of the shading as a factor, the lights bring the rest. */
+        auto blend = [&](uint32_t v) { return (uint32_t)(128 * std::pow(std::max((float)v, 2.0f) / 128, vertex_color)); };
         r = blend(r);
         gg = blend(gg);
         b = blend(b);
@@ -377,7 +378,9 @@ extern "C" int scene_d3d9_resize(int width, int height) {
 
 extern "C" void scene_d3d9_counts(SceneD3d9Counts *out) {
     *out = {(uint32_t)g.world.polys.size(), (uint32_t)g.world.flat.size(), (uint32_t)g.world.memory().size(),
-            (uint32_t)g.use.size(), g.world.camera.valid};
+            (uint32_t)g.use.size(), g.world.camera.valid, 0, g.world.left(1e9f)};
+    for (float z = 64; z < 60000 && !out->dark_from; z *= 1.1f)
+        if (g.world.left(z) < 0.7f) out->dark_from = z;
 }
 
 extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *o) {
@@ -447,6 +450,7 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
                           -(c.r[2] * c.t[0] + c.r[5] * c.t[1] + c.r[8] * c.t[2])};
     std::vector<Light> bright;
     double far_sum = 0;
+    const float rest = 2.2f;
     const float lift = o->auto_light_range > 0 ? o->auto_light_offset : g.room * 0.09f;
     auto sample = [&](const ScenePoly &q) {
         const ScenePrim &p = q.prim;
@@ -468,7 +472,7 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
         for (uint32_t k = 0; k < p.nverts; k++) {
             Light l{};
             /* Shading multiplies display values; light adds up in linear ones. */
-            for (int j = 0; j < 3; j++) l.rgb[j] = std::pow((float)((p.rgb[k] >> (8 * j)) & 255) / 128.0f, 2.2f);
+            for (int j = 0; j < 3; j++) l.rgb[j] = std::pow((float)((q.drawn[k] >> (8 * j)) & 255) / 128.0f, p.textured ? rest : 2.2f);
             l.lum = std::max(l.rgb[0], std::max(l.rgb[1], l.rgb[2]));
             for (int j = 0; j < 3; j++) {
                 l.pos[j] = (q.pos[k][j] * s + n[j] * side) * fy[j];
@@ -601,7 +605,7 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
                 if (sums[j][3 + a] < 1e-7f) continue;
                 const float by = std::sqrt(sums[j][a] / sums[j][3 + a]);
                 float &v = g.lights[j].rgb[a];
-                v = std::min(std::max(v * std::min(std::max(by, 0.6f), 1.6f), 1e-4f), 8.0f);
+                v = std::min(std::max(v * std::min(std::max(by, 0.6f), 1.6f), 1e-4f), 1.5f);
             }
     }
     g.use = g.lights;
@@ -631,7 +635,7 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
                             w.n++;
                             for (int j = 0; j < 3; j++) {
                                 w.pos[j] += q.pos[k][j] * s * fy[j];
-                                w.rgb[j] += p.textured && p.raw_texture ? 1.0f : std::pow((float)((p.rgb[k] >> (8 * j)) & 255) / 128.0f, 2.2f);
+                                w.rgb[j] += p.textured && p.raw_texture ? 1.0f : std::pow((float)((p.rgb[k] >> (8 * j)) & 255) / 128.0f, p.textured ? rest : 2.2f);
                             }
                         } else {
                             float d2 = 0;
@@ -863,6 +867,21 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
             d->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
             d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
             d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, q, sizeof(Vtx));
+            if (lit) {
+                /* Haze and dull reflections leave no black: move it down. */
+                Vtx all[4] = {};
+                for (int k = 0; k < 4; k++) {
+                    all[k].x = (k & 1) ? (float)g.w : 0.0f;
+                    all[k].y = (k & 2) ? (float)g.h : 0.0f;
+                    all[k].c = 0xFF0E0E0Eu;
+                }
+                const RECT whole = {0, 0, g.w, g.h};
+                d->SetScissorRect(&whole);
+                d->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_REVSUBTRACT);
+                d->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_INVDESTCOLOR);
+                d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+                d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, all, sizeof(Vtx));
+            }
         }
         for (size_t i = 0; i < world.flat.size(); i++) {
             const ScenePrim &p = world.flat[i];

@@ -60,11 +60,18 @@ of a near polygon are replaced by the whole one when it is remembered. A
 remembered polygon is forgotten when the game shows something behind it (an
 opened door), and is not drawn from its back.
 
+**Dark of distance.** Many games paint what is far black to hide where the level
+ends. How dark at which depth is learnt from polygons seen from two depths, so
+it takes a short walk. From then on a far polygon gets half the colour it has
+close up: its own where it has been seen close, otherwise the mean of its
+material. The lights are still fitted to the game's own colours.
+
 **Lights.** PS1 games paint light into vertex colours. Sphere lights start at
 the brightest spots and their strengths are fitted, per colour and in linear
 light, so that together they shine on the level as the painted shading says.
-The fit follows flashing alarms. The painted shading is mixed out by the
-amount set.
+The fit follows flashing alarms. How much of the painted shading stays on the
+surfaces as well is set by an exponent. Remix weakens vertex colours by default;
+`rtx.conf` turns that off (`vertexColorStrength`, `vertexColorIsBakedLighting`).
 
 **Light of what moves.** A game lights its characters by other means than the
 level. Parts that touch count as one body; where the level's lights give a body

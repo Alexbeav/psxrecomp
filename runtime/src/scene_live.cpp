@@ -224,6 +224,8 @@ void render_thread() {
         s.polys = counts.polys;
         s.flat = counts.flat;
         s.remembered = counts.remembered;
+        s.dark_from = counts.dark_from;
+        s.dark_left = counts.dark_left;
         s.lights = counts.lights;
         if (t - window_start >= 1) {
             s.fps = (float)(window_presents / (t - window_start));
@@ -346,7 +348,7 @@ void scene_live_test_from_env(void) {
     o.smooth = o.wide = o.remember = 1;
     o.path_traced = o.dll[0] != 0;
     o.light_gain = 3;
-    o.baked = 0.3f;
+    o.baked = 0.35f;
     if (const char *to = std::getenv("PSX_SCENE_LIVE_TEXTURES")) scene_d3d9_dump_textures(to);
     live().own_window = true;
     scene_live_start(&o);

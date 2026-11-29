@@ -31,6 +31,7 @@ void scene_live_stop(void);
 typedef struct SceneLiveStats {
     int      running, visible, width, height;
     uint32_t updates, presents, polys, flat, remembered, lights;
+    float dark_from, dark_left;    /* where the game starts to darken with distance, and what it leaves in the end */
     float    fps, update_ms, present_ms;            /* over the last second */
     char     error[160];
 } SceneLiveStats;

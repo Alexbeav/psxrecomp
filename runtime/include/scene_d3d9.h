@@ -35,7 +35,7 @@ typedef struct SceneD3d9Options {
 int  scene_d3d9_open(void *hwnd, int width, int height, const char *dll, char *err, uint32_t err_size);
 void scene_d3d9_close(void);
 int  scene_d3d9_resize(int width, int height);   /* also recovers a lost device */
-typedef struct SceneD3d9Counts { uint32_t polys, flat, remembered, lights; int camera; } SceneD3d9Counts;
+typedef struct SceneD3d9Counts { uint32_t polys, flat, remembered, lights; int camera; float dark_from, dark_left; } SceneD3d9Counts;
 void scene_d3d9_counts(SceneD3d9Counts *out);    /* of the last update */
 /* A new game frame; then any number of pictures of it. alpha 0 to 1 moves the
  * camera and everything that moves from the frame before to this one. */
