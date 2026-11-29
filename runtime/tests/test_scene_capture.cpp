@@ -313,6 +313,37 @@ static void test_adapter() {
     std::remove(path);
 }
 
+static int g_sunk = 0;
+static void count_frame() { g_sunk++; }
+
+static void test_draw_state_texels_and_sink() {
+    fresh();
+    scene_capture_set_frame_sink(count_frame);
+    const uint32_t state[4] = {0xE2000123u, 0xE3000000u | (8u << 10) | 16u, 0xE4000000u | (247u << 10) | 335u,
+                               0xE5000000u | (8u << 11) | 0x7F0u};
+    for (int i = 0; i < 4; i++) scene_capture_gp0(&state[i], 1, 0xFFFFFFFFu);
+    const uint32_t tri[9] = {0x34112233u, sxy(1, 1), 0x7FC00A05u, 0x00445566u, sxy(2, 1), 0x00150B06u,
+                             0x00778899u, sxy(1, 2), 0x00000C07u};
+    scene_capture_gp0(tri, 9, 0xFFFFFFFFu);
+    const uint32_t rect[4] = {0x64808080u, sxy(5, 6), 0x7FC00201u, (24u << 16) | 40u};
+    scene_capture_gp0(rect, 4, 0xFFFFFFFFu);
+    const uint32_t sprite[3] = {0x7C808080u, sxy(5, 6), 0x7FC00201u};
+    scene_capture_gp0(sprite, 3, 0xFFFFFFFFu);
+    CHECK(g_sunk == 0);
+    scene_capture_vblank();
+    scene_capture_vblank();                 /* drew nothing: no frame */
+    CHECK(g_sunk == 1);
+    const ScenePrim *p = nullptr;
+    CHECK(scene_capture_frame_prims(&p) == 3);
+    CHECK(p[0].u[0] == 5 && p[0].v[0] == 10 && p[0].u[2] == 7 && p[0].v[2] == 12);
+    CHECK(p[0].rgb[0] == 0x112233 && p[0].rgb[1] == 0x445566 && p[0].rgb[2] == 0x778899);
+    CHECK(p[0].tex_window == 0x123 && p[0].off_x == -16 && p[0].off_y == 8);
+    CHECK(p[0].clip_x0 == 16 && p[0].clip_y0 == 8 && p[0].clip_x1 == 335 && p[0].clip_y1 == 247);
+    CHECK(p[1].w == 40 && p[1].h == 24 && p[1].u[0] == 1 && p[1].v[0] == 2);
+    CHECK(p[2].w == 16 && p[2].h == 16);
+    scene_capture_set_frame_sink(nullptr);
+}
+
 static void test_frame_window_from_environment() {
 #ifdef _WIN32
     _putenv_s("PSX_SCENE_CAPTURE_FRAMES", "10,12");
@@ -341,6 +372,7 @@ int main() {
     test_transform_changes_and_object_keys();
     test_ambiguous_sxy();
     test_adapter();
+    test_draw_state_texels_and_sink();
     test_frame_window_from_environment();
     if (g_failures) {
         std::fprintf(stderr, "scene_capture_test: %d failure(s)\n", g_failures);
