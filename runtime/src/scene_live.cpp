@@ -14,7 +14,9 @@ void scene_live_test_from_env(void) {}
 
 #else
 
+#include "cpu_state.h"
 #include "gpu.h"
+#include "mod_netplay.h"
 #include "scene_capture.h"
 #include "scene_d3d9.h"
 
@@ -42,6 +44,7 @@ struct Frame {
     std::vector<uint16_t> vram;
     uint32_t w = 0, h = 0, vblank = 0;
     double arrived = 0;
+    float squash = 1;
 };
 
 struct Live {
@@ -55,6 +58,7 @@ struct Live {
     std::atomic<bool> quit{false}, failed{false};
     HWND child = nullptr, parent = nullptr;
     bool own_window = false;
+    float squash = 1;              /* of the frame the game is drawing */
 };
 
 Live &live() {
@@ -167,6 +171,7 @@ void render_thread() {
         d.auto_lights = o.path_traced ? 64 : 0;
         d.auto_light_gain = o.light_gain;
         d.auto_light_range = 0;
+        d.squash = cur.squash;
         d.water = o.path_traced && o.water;
         double t = now_s();
         if (fresh) {
@@ -271,6 +276,11 @@ bool make_window() {
 
 void on_frame() {
     Live &L = live();
+    /* This frame was drawn with the last one. */
+    const bool wide = !L.failed && L.opt.wide && L.opt.sides && !psx_mod_netplay_is_active();
+    const float drawn = L.squash;
+    L.squash = wide ? 2 / 3.0f : 1;
+    gte_set_scene_squash(wide ? 2 : 1, wide ? 3 : 1);
     if (L.failed) return;
     if (!L.child) {
         if (!make_window()) return;
@@ -292,6 +302,7 @@ void on_frame() {
     b.vertices.assign(v, v + nv);
     b.transforms.assign(t, t + nt);
     b.vram.assign(vram, vram + 1024 * 512);
+    b.squash = drawn;
     b.w = di.width;
     b.h = di.height;
     b.vblank = st.vblank_close;
@@ -316,6 +327,8 @@ void scene_live_start(const SceneLiveOptions *o) {
 void scene_live_stop(void) {
     Live &L = live();
     scene_capture_set_frame_sink(nullptr);
+    gte_set_scene_squash(1, 1);
+    L.squash = 1;
     L.quit = true;
     if (L.thread.joinable()) L.thread.join();
     if (L.child) DestroyWindow(L.child);
@@ -351,6 +364,7 @@ void scene_live_test_from_env(void) {
     o.light_gain = 3;
     o.baked = 0.35f;
     o.water = 1;
+    o.sides = 1;
     if (const char *to = std::getenv("PSX_SCENE_LIVE_TEXTURES")) scene_d3d9_dump_textures(to);
     live().own_window = true;
     scene_live_start(&o);

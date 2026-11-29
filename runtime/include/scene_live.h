@@ -23,6 +23,7 @@ typedef struct SceneLiveOptions {
     uint32_t max_fps;     /* 0 unlimited */
     float light_gain;
     float baked;          /* 0 to 1: how much of the baked vertex colours stays */
+    int   sides;           /* the game draws a wider part of its scene, for wide */
     int   water;           /* path traced: clear sheets over see-through level floors */
 } SceneLiveOptions;
 

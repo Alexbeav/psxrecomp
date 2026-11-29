@@ -95,6 +95,15 @@ default = "true"
 
 [[option]]
 feature = "scene-render"
+id = "sides"
+label = "Draw the sides"
+description = "With Fill the window: the game is told its picture is wider, so it draws what lies beside it. Off in netplay. It changes which polygons the game draws."
+group = "Visual"
+type = "boolean"
+default = "true"
+
+[[option]]
+feature = "scene-render"
 id = "draw_distance"
 label = "Keep the level visible"
 description = "Keeps drawing parts of the level the game has shown before and dropped for distance."
