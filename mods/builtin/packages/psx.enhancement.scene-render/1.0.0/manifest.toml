@@ -13,7 +13,7 @@ game_id = "*"
 [[feature]]
 id = "scene-render"
 name = "3D Scene Renderer"
-description = "Disabled by default. Guest timing, logic and saves are untouched."
+description = "Disabled by default. Draw the sides and Clear the depth fog change what the game draws, so recorded input can drift with them."
 group = "Visual"
 default_enabled = false
 
@@ -98,6 +98,15 @@ feature = "scene-render"
 id = "sides"
 label = "Draw the sides"
 description = "With Fill the window: the game is told its picture is wider, so it draws what lies beside it. Off in netplay. It changes which polygons the game draws."
+group = "Visual"
+type = "boolean"
+default = "true"
+
+[[option]]
+feature = "scene-render"
+id = "clear_fog"
+label = "Clear the depth fog"
+description = "Takes out the fog many games hide their draw distance in. Plain puts a lighter fog of the same colour further out; path traced uses the fog of the Remix runtime. Off in netplay."
 group = "Visual"
 type = "boolean"
 default = "true"

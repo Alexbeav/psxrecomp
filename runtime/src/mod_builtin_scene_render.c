@@ -3,7 +3,8 @@
  *
  * mods/builtin/packages/psx.enhancement.scene-render targets game_id "*".
  * Default off. It observes the game through scene capture and redraws it in a
- * window of its own over the game picture; guest state is never touched.
+ * window of its own over the game picture. Guest memory is never written; with
+ * sides or clear_fog the GTE answers the game a little differently.
  */
 #include "mod_plugins.h"
 #include "scene_live.h"
@@ -37,6 +38,7 @@ static void scene_render_request(void) {
     o.wide = text_is("wide", "true");
     o.remember = text_is("draw_distance", "true");
     o.sides = text_is("sides", "true");
+    o.no_fog = text_is("clear_fog", "true");
     o.water = text_is("water", "true");
     o.max_fps = (uint32_t)number("limit", 0, 1000, 0);
     o.light_gain = (float)number("light", 1, 400, 100) * 0.03f;

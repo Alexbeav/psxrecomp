@@ -174,10 +174,36 @@ static void color_output(GTEState* gte, uint32_t instr) {
     push_rgb_from_mac(gte);
 }
 
+/* gte_set_scene_fog: while the scene renderer takes the depth fog out, colours
+ * keep their full strength. IR0 and MAC0 themselves stay what the hardware
+ * makes them, and only a value the projection made counts as fog: one the game
+ * loads itself (a flash, a fade) still works. */
+static bool s_scene_fog_off = false;
+static int16_t s_cue[8];
+static unsigned s_cue_at = 0;
+static uint32_t s_cue_ops = 0;
+static struct { int32_t dqa, dqb, h; int32_t fc[3]; } s_cue_fog;
+
+static void note_cue(const GTEState* gte) {
+    if (gte->IR0 > 0) s_cue[s_cue_at++ & 7] = gte->IR0;
+}
+
+static int16_t cue_of(GTEState* gte, bool fog) {
+    if (!s_scene_fog_off || !fog || gte->IR0 <= 0 || gte->DQA >= 0) return gte->IR0;
+    for (int16_t v : s_cue)
+        if (v == gte->IR0) {
+            s_cue_ops++;
+            s_cue_fog = {gte->DQA, gte->DQB, gte->H, {gte->FC[0], gte->FC[1], gte->FC[2]}};
+            return 0;
+        }
+    return gte->IR0;
+}
+
 // Interpolate an unshifted MAC input toward far color using IR0. The first
 // stage always uses lm=0; the command's lm applies only to the final result.
 static void depth_cue_from_mac(GTEState* gte, int64_t base1, int64_t base2,
-                               int64_t base3, uint32_t instr) {
+                               int64_t base3, uint32_t instr, bool fog = true) {
+    const int16_t ir0 = cue_of(gte, fog);
     const int  shift = gte_instr_sf(instr);
     const bool lm    = gte_instr_lm(instr);
     gte_store_mac_ir(gte, 1, (int64_t)gte->FC[0] * 4096 - base1, shift, false);
@@ -186,9 +212,9 @@ static void depth_cue_from_mac(GTEState* gte, int64_t base1, int64_t base2,
     const int16_t step1 = gte->IR1;
     const int16_t step2 = gte->IR2;
     const int16_t step3 = gte->IR3;
-    gte_store_mac_ir(gte, 1, base1 + (int64_t)gte->IR0 * step1, shift, lm);
-    gte_store_mac_ir(gte, 2, base2 + (int64_t)gte->IR0 * step2, shift, lm);
-    gte_store_mac_ir(gte, 3, base3 + (int64_t)gte->IR0 * step3, shift, lm);
+    gte_store_mac_ir(gte, 1, base1 + (int64_t)ir0 * step1, shift, lm);
+    gte_store_mac_ir(gte, 2, base2 + (int64_t)ir0 * step2, shift, lm);
+    gte_store_mac_ir(gte, 3, base3 + (int64_t)ir0 * step3, shift, lm);
 }
 
 static void depth_cue_from_ir(GTEState* gte, uint32_t instr) {
@@ -196,7 +222,7 @@ static void depth_cue_from_ir(GTEState* gte, uint32_t instr) {
                        (int64_t)gte->IR1 * 4096,
                        (int64_t)gte->IR2 * 4096,
                        (int64_t)gte->IR3 * 4096,
-                       instr);
+                       instr, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,6 +1073,27 @@ extern "C" void gte_set_scene_squash(int num, int den) {
     s_scene_xden = den;
 }
 
+extern "C" void gte_set_scene_fog(int keep) {
+    s_scene_fog_off = !keep;
+}
+
+/* The fog taken out since the last call: 1 and where it starts, where it is
+ * full (SZ) and its colour. */
+extern "C" int gte_take_scene_fog(float *start, float *full, uint32_t *rgb) {
+    if (!s_cue_ops) return 0;
+    s_cue_ops = 0;
+    /* IR0 = (DQB + DQA * H * 65536 / SZ) / 4096, full at 4096. */
+    const double n = -(double)s_cue_fog.dqa * s_cue_fog.h * 65536.0;
+    *start = s_cue_fog.dqb > 0 ? (float)(n / s_cue_fog.dqb) : 0;
+    *full = s_cue_fog.dqb > 16777216 ? (float)(n / (s_cue_fog.dqb - 16777216.0)) : 0;
+    *rgb = 0;
+    for (int i = 0; i < 3; i++) {
+        const int v = s_cue_fog.fc[i] >> 4;
+        *rgb |= (uint32_t)(v < 0 ? 0 : v > 255 ? 255 : v) << (16 - 8 * i);
+    }
+    return 1;
+}
+
 extern "C" void gte_set_display_aspect(int num, int den) {
     if (num <= 0 || den <= 0) { s_ws_xnum = s_ws_xden = 1; return; }
     // squash = (4/3) / (num/den) = (4*den) / (3*num); identity for 4:3.
@@ -1384,6 +1431,7 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
         gte->check_mac0_overflow(mac0);
         gte->MAC0 = static_cast<int32_t>(mac0);
         gte->IR0 = gte->saturate_ir0(static_cast<int32_t>(mac0 >> 12));
+        if (s_scene_fog_off) note_cue(gte);
     }
 }
 
