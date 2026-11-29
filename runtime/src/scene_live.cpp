@@ -167,6 +167,7 @@ void render_thread() {
         d.auto_lights = o.path_traced ? 64 : 0;
         d.auto_light_gain = o.light_gain;
         d.auto_light_range = 0;
+        d.water = o.path_traced && o.water;
         double t = now_s();
         if (fresh) {
             const SceneFrame f = {cur.prims.data(), (uint32_t)cur.prims.size(), cur.vertices.data(), (uint32_t)cur.vertices.size(),
@@ -349,6 +350,7 @@ void scene_live_test_from_env(void) {
     o.path_traced = o.dll[0] != 0;
     o.light_gain = 3;
     o.baked = 0.35f;
+    o.water = 1;
     if (const char *to = std::getenv("PSX_SCENE_LIVE_TEXTURES")) scene_d3d9_dump_textures(to);
     live().own_window = true;
     scene_live_start(&o);

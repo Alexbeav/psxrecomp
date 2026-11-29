@@ -126,6 +126,15 @@ max = 100
 step = 1
 default = 35
 
+[[option]]
+feature = "scene-render"
+id = "water"
+label = "Water"
+description = "Path traced only: lays a clear sheet over see-through level floors, which a Remix material makes reflect."
+group = "Visual"
+type = "boolean"
+default = "true"
+
 [[resource]]
 feature = "scene-render"
 id = "runtime"
