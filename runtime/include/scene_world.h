@@ -51,6 +51,8 @@ struct ScenePoly {
     uint64_t key;          /* static polygons: identity across frames */
     uint32_t last_seen;
     uint32_t seen;         /* frames it was drawn; animated surfaces stay low */
+    bool moved;            /* seen from a second place, so no chance line-up of other points */
+    float eye[3];          /* the first */
     bool away;             /* remembered polygons: seen from behind, where the game never drew it */
     uint32_t misses;       /* frames it was due on screen and not drawn */
     uint32_t drawn[4];     /* the colours the game gave it, prim's are without the dark of distance */

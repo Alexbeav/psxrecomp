@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -55,6 +56,12 @@ struct Batch {
 /* What a decoded page was made of, so an untouched one is not decoded again. */
 struct Decoded { IDirect3DTexture9 *tex; uint64_t hash; uint32_t blocks; std::vector<uint16_t> clut; };
 
+/* A level of water: the squares of a grid that its polygons cover. */
+struct Pool {
+    float y, top;                                     /* world, renderer units; top: the highest wave of late */
+    std::set<std::pair<int, int>> squares;
+};
+
 struct Device {
     HMODULE dll = nullptr;
     IDirect3D9 *d3d = nullptr;
@@ -79,6 +86,9 @@ struct Device {
     std::unordered_map<uint64_t, Normals> shade;      /* of the level, by polygon */
     std::vector<Normals> moving;
     float room = 0;                                   /* sight distance of late */
+    std::vector<Pool> pools;
+    float square = 0;                                 /* of those grids */
+    IDirect3DTexture9 *surface = nullptr;
     char dump[512] = "";
 } g;
 
@@ -91,6 +101,41 @@ uint32_t to_argb(uint16_t p, uint32_t semi) {
     /* Semi-transparency applies per texel where the STP bit is set. */
     const uint32_t a = p & 0x8000 ? semi : 255;
     return (a << 24) | (r << 16) | (gg << 8) | b;
+}
+
+void dump_texture(const uint32_t *px, uint32_t n) {
+    if (!g.dump[0]) return;
+    char path[600];
+    std::snprintf(path, sizeof path, "%s/%016llX.bmp", g.dump, (unsigned long long)XXH3_64bits(px, n * n * 4));
+    if (FILE *o = std::fopen(path, "wb")) {
+        BITMAPFILEHEADER fh{};
+        BITMAPINFOHEADER bh{};
+        bh.biSize = sizeof bh;
+        bh.biWidth = (LONG)n;
+        bh.biHeight = -(LONG)n;
+        bh.biPlanes = 1;
+        bh.biBitCount = 32;
+        fh.bfType = 0x4D42;
+        fh.bfOffBits = sizeof fh + sizeof bh;
+        fh.bfSize = fh.bfOffBits + n * n * 4;
+        std::fwrite(&fh, sizeof fh, 1, o);
+        std::fwrite(&bh, sizeof bh, 1, o);
+        std::fwrite(px, 4, n * n, o);
+        std::fclose(o);
+    }
+}
+
+IDirect3DTexture9 *make_texture(const uint32_t *px, uint32_t n) {
+    IDirect3DTexture9 *tex = nullptr;
+    if (FAILED(g.dev->CreateTexture(n, n, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr))) return nullptr;
+    D3DLOCKED_RECT lr;
+    if (SUCCEEDED(tex->LockRect(0, &lr, nullptr, 0))) {
+        for (uint32_t y = 0; y < n; y++)
+            std::memcpy((char *)lr.pBits + y * lr.Pitch, px + y * n, n * 4);
+        tex->UnlockRect(0);
+    }
+    dump_texture(px, n);
+    return tex;
 }
 
 /* Decodes the part of the page the primitive samples, with its palette. */
@@ -144,36 +189,10 @@ IDirect3DTexture9 *texture_for(const SceneFrame &f, const TexKey &k) {
         g.decoded[id] = {it->second.tex, hash, g.update, std::move(clut)};
         return it->second.tex;
     }
-    IDirect3DTexture9 *tex = nullptr;
-    if (FAILED(g.dev->CreateTexture(n, n, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr))) return nullptr;
-    D3DLOCKED_RECT lr;
-    if (SUCCEEDED(tex->LockRect(0, &lr, nullptr, 0))) {
-        for (uint32_t y = 0; y < n; y++)
-            std::memcpy((char *)lr.pBits + y * lr.Pitch, &px[y * n], n * 4);
-        tex->UnlockRect(0);
-    }
+    IDirect3DTexture9 *tex = make_texture(px.data(), n);
+    if (!tex) return nullptr;
     g.textures[hash] = {tex, g.update};
     g.decoded[id] = {tex, hash, g.update, std::move(clut)};
-    if (g.dump[0]) {
-        char path[600];
-        std::snprintf(path, sizeof path, "%s/%016llX.bmp", g.dump, (unsigned long long)XXH3_64bits(px.data(), n * n * 4));
-        if (FILE *o = std::fopen(path, "wb")) {
-            BITMAPFILEHEADER fh{};
-            BITMAPINFOHEADER bh{};
-            bh.biSize = sizeof bh;
-            bh.biWidth = (LONG)n;
-            bh.biHeight = -(LONG)n;
-            bh.biPlanes = 1;
-            bh.biBitCount = 32;
-            fh.bfType = 0x4D42;
-            fh.bfOffBits = sizeof fh + sizeof bh;
-            fh.bfSize = fh.bfOffBits + n * n * 4;
-            std::fwrite(&fh, sizeof fh, 1, o);
-            std::fwrite(&bh, sizeof bh, 1, o);
-            std::fwrite(px.data(), 4, n * n, o);
-            std::fclose(o);
-        }
-    }
     return tex;
 }
 
@@ -195,7 +214,15 @@ DWORD diffuse(const ScenePrim &p, uint32_t k, float vertex_color, bool twice) {
         gg = std::min(gg * 2, 255u);
         b = std::min(b * 2, 255u);
     }
-    const uint32_t a = p.semi_trans && !p.textured ? semi_alpha((p.texpage >> 5) & 3) : 255;
+    uint32_t a = p.semi_trans && !p.textured ? semi_alpha((p.texpage >> 5) & 3) : 255;
+    if (twice && p.semi_trans && p.textured && (p.texpage >> 5 & 1)) {
+        /* What adds light: Remix takes its strength from the alpha alone. */
+        const uint32_t most = std::max({r, gg, b, 1u});
+        a = (uint32_t)(255 * std::pow((float)most / 255, 1.4f));
+        r = r * 255 / most;
+        gg = gg * 255 / most;
+        b = b * 255 / most;
+    }
     return (a << 24) | (r << 16) | (gg << 8) | b;
 }
 
@@ -291,6 +318,51 @@ void round_off(const Corners &from, const ScenePoly &q, const float *n, float le
     }
 }
 
+/* Level, see-through, in one level plane below the eye: the surface of water. */
+void flood(const ScenePoly &q, const float *eye, float s, float down) {
+    const ScenePrim &p = q.prim;
+    if (!p.semi_trans || !p.textured || ((p.texpage >> 5) & 3) != 0 || q.source != SCENE_SRC_STATIC || g.room <= 0) return;
+    float lo[3], hi[3];
+    for (int j = 0; j < 3; j++) {
+        lo[j] = hi[j] = q.pos[0][j];
+        for (uint32_t k = 1; k < p.nverts; k++) {
+            lo[j] = std::min(lo[j], q.pos[k][j]);
+            hi[j] = std::max(hi[j], q.pos[k][j]);
+        }
+        lo[j] *= s;
+        hi[j] *= s;
+    }
+    const float wide = std::max(hi[0] - lo[0], hi[2] - lo[2]), y = (lo[1] + hi[1]) / 2;
+    /* Nearly: it may have waves. */
+    if (hi[1] - lo[1] > wide * 0.15f || (y - eye[1] * s) * down < 0 || wide > g.room) return;
+    if (g.square <= 0) g.square = g.room / 60;
+    Pool *pool = nullptr;
+    for (Pool &e : g.pools)
+        if (std::fabs(e.y - y) < g.square * 0.5f) pool = &e;
+    if (!pool) {
+        if (g.pools.size() >= 16) return;
+        g.pools.push_back({y, y, {}});
+        pool = &g.pools.back();
+    }
+    pool->y += (y - pool->y) * 0.01f;
+    const float high = down > 0 ? lo[1] : hi[1];
+    pool->top = (high - pool->top) * down < 0 ? high : pool->top + (pool->y - pool->top) * 0.0001f;
+    const float sq = g.square;
+    for (uint32_t t = 0; t + 2 < p.nverts; t++)
+        for (int x = (int)std::floor(lo[0] / sq); x <= (int)std::floor(hi[0] / sq); x++)
+            for (int z = (int)std::floor(lo[2] / sq); z <= (int)std::floor(hi[2] / sq); z++) {
+                const float px = ((float)x + 0.5f) * sq / s, pz = ((float)z + 0.5f) * sq / s;
+                int left = 0, right = 0;
+                for (uint32_t k = 0; k < 3; k++) {
+                    const float *a = q.pos[t + k], *b = q.pos[t + (k + 1) % 3];
+                    const float d = (b[0] - a[0]) * (pz - a[2]) - (b[2] - a[2]) * (px - a[0]);
+                    left += d >= 0;
+                    right += d <= 0;
+                }
+                if (left == 3 || right == 3) pool->squares.insert({x, z});
+            }
+}
+
 /* A part is decoded once per frame however many polygons sample it. */
 struct FrameTextures {
     const SceneFrame &f;
@@ -359,6 +431,10 @@ extern "C" void scene_d3d9_close(void) {
     g.shade.clear();
     g.moving.clear();
     g.room = 0;
+    g.pools.clear();
+    g.square = 0;
+    if (g.surface) g.surface->Release();
+    g.surface = nullptr;
     g.world = SceneWorld{};
     if (g.dev) g.dev->Release();
     if (g.d3d) g.d3d->Release();
@@ -404,6 +480,8 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
         g.corners.clear();
         g.shade.clear();
         g.room = 0;
+        g.pools.clear();
+        g.square = 0;
     }
     const SceneCamera &c = world.camera;
     const float s = o->unit_scale / c.k, W = (float)f.display_w, Hh = (float)f.display_h;
@@ -497,6 +575,7 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
             }
         }
         add(q, t, level);
+        if (o->water) flood(q, eye, s, c.r[4] < 0 ? -1.0f : 1.0f);
         /* A remembered polygon has the shading of when it was last whole. */
         if (&q < world.polys.data() + world.polys.size() - world.restored) sample(q);
     }
@@ -841,6 +920,43 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
             d->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, (UINT)vtx.size(), (UINT)tri.size() / 3, tri.data(), D3DFMT_INDEX16,
                                       vtx.data(), sizeof(Vtx));
         }
+    if (o->water && !g.pools.empty()) {
+        /* A clear sheet over the painted water, for a material of water. */
+        if (!g.surface) {
+            uint32_t px[64];
+            for (uint32_t i = 0; i < 64; i++) px[i] = 0xFF405A60u + (i & 7) * 0x10000 + (i >> 3);
+            g.surface = make_texture(px, 8);
+        }
+        d->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+        d->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+        d->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+        d->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+        d->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+        set_stages(true, lit);
+        d->SetTexture(0, g.surface);
+        const float sq = g.square, wave = 1 / (sq * 8);
+        for (const Pool &e : g.pools) {
+            if (e.squares.size() < 100) continue;
+            std::map<std::pair<int, int>, std::vector<std::pair<int, int>>> parts;
+            for (const auto &q : e.squares) parts[{q.first >> 5, q.second >> 5}].push_back(q);
+            for (const auto &part : parts) {
+                std::vector<Vtx> vtx;
+                std::vector<uint16_t> tri;
+                for (const auto &q : part.second) {
+                    const uint16_t base = (uint16_t)vtx.size();
+                    for (int k = 0; k < 4; k++) {
+                        const float x = (float)(q.first + (k & 1)), z = (float)(q.second + (k >> 1));
+                        vtx.push_back({x * sq, -e.top, z * sq, 0, c.r[4] < 0 ? -1.0f : 1.0f, 0, 0xFFFFFFFFu, x * sq * wave, z * sq * wave});
+                    }
+                    for (int k : {0, 2, 1, 1, 2, 3}) tri.push_back((uint16_t)(base + k));
+                }
+                d->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, (UINT)vtx.size(), (UINT)tri.size() / 3, tri.data(), D3DFMT_INDEX16,
+                                          vtx.data(), sizeof(Vtx));
+            }
+        }
+        d->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+        d->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    }
     /* Picture-space primitives in the order the game drew them. */
     if (o->draw_hud) {
         D3DMATRIX ortho{};

@@ -574,10 +574,17 @@ void SceneWorld::update(const SceneFrame &f) {
             for (uint32_t k = 0; k < p.nverts; k++) o.key = mix(o.key, h[k]);
             ScenePoly &m = memory_[o.key];
             void *texture = m.texture;
-            const uint32_t seen = m.seen + (m.last_seen != frame_);
+            uint32_t seen = m.seen + (m.last_seen != frame_);
             std::memcpy(o.drawn, p.rgb, sizeof o.drawn);
             float z = 0;
             for (uint32_t k = 0; k < p.nverts; k++) z += q[k].view[2] / (float)p.nverts;
+            float step = 0;
+            for (int j = 0; j < 3; j++) {
+                o.eye[j] = seen == 1 ? eye_of(c, j) : m.eye[j];
+                step = std::max(step, std::fabs(eye_of(c, j) - o.eye[j]));
+            }
+            o.moved = m.moved || step > z * c.k * 0.02f;
+            if (!o.moved) seen = std::min(seen, 3u);
             /* Compared with a little further away, step by step on the way there. */
             const bool again = seen == 1 || z * 1.6f < m.first_z;
             for (uint32_t k = 0; k < p.nverts; k++) {

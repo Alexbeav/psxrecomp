@@ -28,6 +28,7 @@ typedef struct SceneD3d9Options {
     float auto_light_gain; /* brightness of those */
     float auto_light_offset, auto_light_range;   /* distance off the lit surface and spacing, renderer units; range 0 fits both to the level */
     float vertex_color;    /* 0 white, 1 the baked colours of the game; between mixes */
+    int   water;           /* lay a clear sheet over level see-through surfaces */
     int   remember;        /* also draw level polygons the game is not drawing now */
 } SceneD3d9Options;
 
