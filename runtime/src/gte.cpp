@@ -174,10 +174,36 @@ static void color_output(GTEState* gte, uint32_t instr) {
     push_rgb_from_mac(gte);
 }
 
+/* gte_set_scene_fog: while the scene renderer takes the depth fog out, colours
+ * keep their full strength. IR0 and MAC0 themselves stay what the hardware
+ * makes them, and only a value the projection made counts as fog: one the game
+ * loads itself (a flash, a fade) still works. */
+static bool s_scene_fog_off = false;
+static int16_t s_cue[8];
+static unsigned s_cue_at = 0;
+static uint32_t s_cue_ops = 0;
+static struct { int32_t dqa, dqb, h; int32_t fc[3]; } s_cue_fog;
+
+static void note_cue(const GTEState* gte) {
+    if (gte->IR0 > 0) s_cue[s_cue_at++ & 7] = gte->IR0;
+}
+
+static int16_t cue_of(GTEState* gte, bool fog) {
+    if (!s_scene_fog_off || !fog || gte->IR0 <= 0 || gte->DQA >= 0) return gte->IR0;
+    for (int16_t v : s_cue)
+        if (v == gte->IR0) {
+            s_cue_ops++;
+            s_cue_fog = {gte->DQA, gte->DQB, gte->H, {gte->FC[0], gte->FC[1], gte->FC[2]}};
+            return 0;
+        }
+    return gte->IR0;
+}
+
 // Interpolate an unshifted MAC input toward far color using IR0. The first
 // stage always uses lm=0; the command's lm applies only to the final result.
 static void depth_cue_from_mac(GTEState* gte, int64_t base1, int64_t base2,
-                               int64_t base3, uint32_t instr) {
+                               int64_t base3, uint32_t instr, bool fog = true) {
+    const int16_t ir0 = cue_of(gte, fog);
     const int  shift = gte_instr_sf(instr);
     const bool lm    = gte_instr_lm(instr);
     gte_store_mac_ir(gte, 1, (int64_t)gte->FC[0] * 4096 - base1, shift, false);
@@ -186,9 +212,9 @@ static void depth_cue_from_mac(GTEState* gte, int64_t base1, int64_t base2,
     const int16_t step1 = gte->IR1;
     const int16_t step2 = gte->IR2;
     const int16_t step3 = gte->IR3;
-    gte_store_mac_ir(gte, 1, base1 + (int64_t)gte->IR0 * step1, shift, lm);
-    gte_store_mac_ir(gte, 2, base2 + (int64_t)gte->IR0 * step2, shift, lm);
-    gte_store_mac_ir(gte, 3, base3 + (int64_t)gte->IR0 * step3, shift, lm);
+    gte_store_mac_ir(gte, 1, base1 + (int64_t)ir0 * step1, shift, lm);
+    gte_store_mac_ir(gte, 2, base2 + (int64_t)ir0 * step2, shift, lm);
+    gte_store_mac_ir(gte, 3, base3 + (int64_t)ir0 * step3, shift, lm);
 }
 
 static void depth_cue_from_ir(GTEState* gte, uint32_t instr) {
@@ -196,7 +222,7 @@ static void depth_cue_from_ir(GTEState* gte, uint32_t instr) {
                        (int64_t)gte->IR1 * 4096,
                        (int64_t)gte->IR2 * 4096,
                        (int64_t)gte->IR3 * 4096,
-                       instr);
+                       instr, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +239,7 @@ static void depth_cue_from_ir(GTEState* gte, uint32_t instr) {
 // stay aligned with the visible frame.
 // ---------------------------------------------------------------------------
 static int32_t s_ws_xnum = 1, s_ws_xden = 1;
+static int32_t s_scene_xnum = 1, s_scene_xden = 1;   /* gte_set_scene_squash */
 extern "C" int gpu_ws_present_native_43(void);  /* gpu.c — suppress on 4:3 frames */
 extern "C" void psx_ws_note_gte_project(int nverts);  /* gpu.c — gte_game_mode stamp */
 static int s_gte_replay_sandbox = 0;
@@ -1041,6 +1068,32 @@ extern "C" int gte_rtp_ring_dump_json(char* out, int outsz, int max_count,
     return emitted;
 }
 
+extern "C" void gte_set_scene_squash(int num, int den) {
+    s_scene_xnum = num;
+    s_scene_xden = den;
+}
+
+extern "C" void gte_set_scene_fog(int keep) {
+    s_scene_fog_off = !keep;
+}
+
+/* The fog taken out since the last call: 1 and where it starts, where it is
+ * full (SZ) and its colour. */
+extern "C" int gte_take_scene_fog(float *start, float *full, uint32_t *rgb) {
+    if (!s_cue_ops) return 0;
+    s_cue_ops = 0;
+    /* IR0 = (DQB + DQA * H * 65536 / SZ) / 4096, full at 4096. */
+    const double n = -(double)s_cue_fog.dqa * s_cue_fog.h * 65536.0;
+    *start = s_cue_fog.dqb > 0 ? (float)(n / s_cue_fog.dqb) : 0;
+    *full = s_cue_fog.dqb > 16777216 ? (float)(n / (s_cue_fog.dqb - 16777216.0)) : 0;
+    *rgb = 0;
+    for (int i = 0; i < 3; i++) {
+        const int v = s_cue_fog.fc[i] >> 4;
+        *rgb |= (uint32_t)(v < 0 ? 0 : v > 255 ? 255 : v) << (16 - 8 * i);
+    }
+    return 1;
+}
+
 extern "C" void gte_set_display_aspect(int num, int den) {
     if (num <= 0 || den <= 0) { s_ws_xnum = s_ws_xden = 1; return; }
     // squash = (4/3) / (num/den) = (4*den) / (3*num); identity for 4:3.
@@ -1216,6 +1269,12 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
             if (!s_gte_replay_sandbox) s_ws_sz_far++;
         }
     }
+    const bool scene_squash = s_scene_xnum != s_scene_xden;
+    if (scene_squash) {
+        xterm = xterm * s_scene_xnum / s_scene_xden;
+        x_num *= s_scene_xnum;
+        x_den *= s_scene_xden;
+    }
     dome_probe_note(gte->SZ[3]);   /* locate the dome draw fn (far-vertex tally) */
     if (!s_gte_replay_sandbox) {   /* projection of the latest 3D draw, for post effects (u_proj) */
         s_postfx_projection.publish(gte->H,gte->OFX,gte->OFY);
@@ -1302,6 +1361,7 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
             else if (s_ws_dome_on && s_ws_dome_num != s_ws_dome_den &&
                      !gpu_ws_present_native_43() && gte->SZ[3] >= s_ws_far_threshold)
                 hx = hx * s_ws_dome_num / s_ws_dome_den;
+            if (scene_squash) hx = hx * s_scene_xnum / s_scene_xden;
             PGXPProjection projection = {
                 (float)(gte->OFX / 65536.0 * z + hx),
                 (float)(gte->OFY / 65536.0 * z + (double)gte->MAC2 * h_proj),
@@ -1322,6 +1382,19 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
         sp.sz = gte->SZ[3];
         sp.rt = &gte->RT[0][0];
         sp.tr = gte->TR;
+        int16_t rt[9];
+        int32_t tr[3];
+        if (scene_squash) {
+            /* As if the game had folded it into its own matrix. */
+            for (int i = 0; i < 9; i++) rt[i] = (&gte->RT[0][0])[i];
+            for (int i = 0; i < 3; i++) tr[i] = gte->TR[i];
+            auto squash = [](int64_t v) { return (v * 2 * s_scene_xnum + (v < 0 ? -s_scene_xden : s_scene_xden)) / (2 * s_scene_xden); };
+            for (int i = 0; i < 3; i++) rt[i] = (int16_t)squash(rt[i]);
+            tr[0] = (int32_t)squash(tr[0]);
+            sp.view[0] = (int32_t)squash(sp.view[0]);
+            sp.rt = rt;
+            sp.tr = tr;
+        }
         sp.l = &gte->L[0][0];
         sp.lc = &gte->LC[0][0];
         sp.bk = gte->BK;
@@ -1358,6 +1431,7 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
         gte->check_mac0_overflow(mac0);
         gte->MAC0 = static_cast<int32_t>(mac0);
         gte->IR0 = gte->saturate_ir0(static_cast<int32_t>(mac0 >> 12));
+        if (s_scene_fog_off) note_cue(gte);
     }
 }
 

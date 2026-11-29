@@ -877,6 +877,7 @@ void SceneWorld::whole() {
     };
     std::vector<ScenePoly> kept;
     std::vector<uint64_t> drawn;
+    std::unordered_map<uint64_t, std::array<std::pair<float, uint32_t>, 4>> shade;
     for (const ScenePoly &o : polys) {
         bool found = false;
         if (is_piece(o)) {
@@ -909,7 +910,16 @@ void SceneWorld::whole() {
                         m.last_seen = frame_;
                         m.misses = 0;
                         drawn.push_back(key);
+                        shade[key].fill({1e30f, 0});
                     }
+                    /* It is lit as the piece nearest each corner is now. */
+                    const auto now = shade.find(key);
+                    for (uint32_t k = 0; now != shade.end() && k < m.prim.nverts; k++)
+                        for (uint32_t n = 0; n < o.prim.nverts; n++) {
+                            float d = 0;
+                            for (int j = 0; j < 3; j++) d += (o.pos[n][j] - m.pos[k][j]) * (o.pos[n][j] - m.pos[k][j]);
+                            if (d < now->second[k].first) now->second[k] = {d, o.prim.rgb[n]};
+                        }
                 }
                 if (found) break;
             }
@@ -919,7 +929,9 @@ void SceneWorld::whole() {
     polys.swap(kept);
     restored = (uint32_t)drawn.size();
     for (const uint64_t key : drawn) {
-        polys.push_back(memory_[key]);
+        ScenePoly &m = memory_[key];
+        for (uint32_t k = 0; k < m.prim.nverts; k++) m.prim.rgb[k] = (m.prim.rgb[k] & 0xFF000000u) | (shade[key][k].second & 0xFFFFFFu);
+        polys.push_back(m);
         std::memcpy(polys.back().from, polys.back().pos, sizeof polys.back().pos);
     }
 }
