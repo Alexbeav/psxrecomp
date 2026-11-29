@@ -66,6 +66,19 @@ light, so that together they shine on the level as the painted shading says.
 The fit follows flashing alarms. The painted shading is mixed out by the
 amount set.
 
+**Light of what moves.** A game lights its characters by other means than the
+level. Parts that touch count as one body; where the level's lights give a body
+less than its painted shading, it gets a light of its own for the rest, above it
+on the camera's side. At most the six nearest bodies.
+
+**Normals.** Corners that share a place share a normal, rounded over neighbours
+less than about 63 degrees apart (84 for what moves), so faceted shapes shade
+smoothly and edges stay.
+
+**What the GPU leaves out.** Triangles wider than 1023 or higher than 511 pixels
+are not drawn when they are semi-transparent or not all of their corners are
+known. Others are, since a near wall is only too large for the GPU.
+
 **Direct3D 9** because that is the interface RTX Remix takes. Without Remix
 the same calls draw the plain picture.
 

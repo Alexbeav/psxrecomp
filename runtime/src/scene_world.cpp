@@ -15,6 +15,30 @@ template <class T> const T *find(const T *p, uint32_t n, uint32_t id) {
     return it != e && it->id == id ? it : nullptr;
 }
 
+/* The GPU leaves out a triangle wider than 1023 or higher than 511 pixels. A
+ * quad is two; one that keeps only a half becomes a triangle. */
+bool drawable(ScenePrim &p) {
+    auto fits = [&](int a) {
+        const int x0 = std::min({p.x[a], p.x[a + 1], p.x[a + 2]}), x1 = std::max({p.x[a], p.x[a + 1], p.x[a + 2]});
+        const int y0 = std::min({p.y[a], p.y[a + 1], p.y[a + 2]}), y1 = std::max({p.y[a], p.y[a + 1], p.y[a + 2]});
+        return x1 - x0 <= 1023 && y1 - y0 <= 511;
+    };
+    const bool first = fits(0), second = p.nverts == 4 && fits(1);
+    if (p.nverts == 4 && first != second) {
+        if (second)
+            for (int k = 0; k < 3; k++) {
+                p.x[k] = p.x[k + 1];
+                p.y[k] = p.y[k + 1];
+                p.u[k] = p.u[k + 1];
+                p.v[k] = p.v[k + 1];
+                p.rgb[k] = p.rgb[k + 1];
+                p.vertex[k] = p.vertex[k + 1];
+            }
+        p.nverts = 3;
+    }
+    return first || second;
+}
+
 uint64_t mix(uint64_t h, uint64_t v) { return (h ^ v) * 1099511628211ull; }
 
 SceneMatrixKey matrix_key(const SceneTransform &t) {
@@ -483,8 +507,15 @@ void SceneWorld::update(const SceneFrame &f) {
         }
         const auto ft = partial[i] && !p.semi_trans ? fits.find(root(i)) : fits.end();
         const bool plane = ft != fits.end() && ft->second.ok && ft->second.off < 0.05;
-        if (!plane && (!known || (p.nverts == 3 && known < 2))) { flat.push_back(p); continue; }
+        if (!plane && (!known || (p.nverts == 3 && known < 2))) {
+            ScenePrim o = p;
+            if (drawable(o)) flat.push_back(o);
+            continue;
+        }
         ScenePoly o{};
+        o.prim = p;
+        /* A glow the GPU would leave out would fill the picture. */
+        if ((p.semi_trans || known < p.nverts) && !drawable(o.prim)) continue;
         o.prim = p;
         if (known) mean /= known;
         for (uint32_t k = 0; k < p.nverts; k++) {

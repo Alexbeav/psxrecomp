@@ -23,8 +23,8 @@
 
 namespace {
 
-struct Vtx { float x, y, z; DWORD c; float u, v; };
-constexpr DWORD kFvf = D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1;
+struct Vtx { float x, y, z, nx, ny, nz; DWORD c; float u, v; };
+constexpr DWORD kFvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX1;
 
 struct Light { float lum, rgb[3], pos[3], normal[3], reach = 0; };
 
@@ -40,12 +40,16 @@ struct TexKey {
 };
 struct Texture { IDirect3DTexture9 *tex; uint32_t last_use; };
 
-struct Piece { uint64_t key; const ScenePoly *q; };
+/* World-space normals of a polygon's corners, rounded over its neighbours. */
+struct Normals { float n[4][3]; uint32_t at; };
+typedef std::unordered_map<uint64_t, std::vector<std::array<float, 3>>> Corners;
+
+struct Piece { uint64_t key; const ScenePoly *q; const Normals *n; };
 struct Batch {
     const ScenePrim *first;
     IDirect3DTexture9 *tex;
     std::vector<Piece> level;       /* unmoving polygons */
-    std::vector<const ScenePoly *> moving;
+    std::vector<Piece> moving;
 };
 
 /* What a decoded page was made of, so an untouched one is not decoded again. */
@@ -70,6 +74,10 @@ struct Device {
     std::unordered_set<void *> keep;
     SceneWorld world;
     std::vector<Light> lights;    /* recovered, world space */
+    std::vector<Light> fill;      /* of what moves */
+    Corners corners;                                  /* of the level */
+    std::unordered_map<uint64_t, Normals> shade;      /* of the level, by polygon */
+    std::vector<Normals> moving;
     float room = 0;                                   /* sight distance of late */
     char dump[512] = "";
 } g;
@@ -231,6 +239,57 @@ TexKey key_of(const ScenePrim &p) {
     return {p.texpage & 0x19Fu, p.clut, (p.tex_window & 0xFFFFF) | (p.semi_trans ? 0x80000000u | (uint32_t)((p.texpage >> 5) & 3) << 29 : 0u), cell_of(p)};
 }
 
+uint64_t corner(const float *p) {
+    uint64_t h = 1469598103934665603ull;
+    for (int j = 0; j < 3; j++) h = (h ^ (uint64_t)(int64_t)std::lround(p[j])) * 1099511628211ull;
+    return h;
+}
+
+/* The polygon's own normal, on the side the eye is. */
+bool face(const ScenePoly &q, const float *eye, float *n) {
+    float e1[3], e2[3];
+    const uint32_t last = q.prim.nverts - 1;
+    for (int j = 0; j < 3; j++) {
+        /* A quad by its diagonals. */
+        e1[j] = last == 3 ? q.pos[3][j] - q.pos[0][j] : q.pos[1][j] - q.pos[0][j];
+        e2[j] = last == 3 ? q.pos[2][j] - q.pos[1][j] : q.pos[2][j] - q.pos[0][j];
+    }
+    n[0] = e1[1] * e2[2] - e1[2] * e2[1];
+    n[1] = e1[2] * e2[0] - e1[0] * e2[2];
+    n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+    const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(len > 1e-3f)) return false;
+    float side = 0;
+    for (int j = 0; j < 3; j++) side += n[j] * (eye[j] - q.pos[0][j]);
+    for (int j = 0; j < 3; j++) n[j] *= (side < 0 ? -1.0f : 1.0f) / len;
+    return true;
+}
+
+void add_corners(Corners &to, const ScenePoly &q, const float *n) {
+    for (uint32_t k = 0; k < q.prim.nverts; k++) {
+        auto &v = to[corner(q.pos[k])];
+        bool have = v.size() >= 12;
+        for (const auto &e : v) have |= e[0] * n[0] + e[1] * n[1] + e[2] * n[2] > 0.995f;
+        if (!have) v.push_back({n[0], n[1], n[2]});
+    }
+}
+
+/* Rounds over the neighbours less than an angle away. */
+void round_off(const Corners &from, const ScenePoly &q, const float *n, float least, Normals &out) {
+    for (uint32_t k = 0; k < q.prim.nverts; k++) {
+        float sum[3] = {n[0], n[1], n[2]};
+        auto it = from.find(corner(q.pos[k]));
+        if (it != from.end())
+            for (const auto &e : it->second) {
+                const float d = e[0] * n[0] + e[1] * n[1] + e[2] * n[2];
+                if (d < least || d > 0.995f) continue;
+                for (int j = 0; j < 3; j++) sum[j] += e[j];
+            }
+        const float len = std::sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+        for (int j = 0; j < 3; j++) out.n[k][j] = sum[j] / len;
+    }
+}
+
 /* A part is decoded once per frame however many polygons sample it. */
 struct FrameTextures {
     const SceneFrame &f;
@@ -295,6 +354,9 @@ extern "C" void scene_d3d9_close(void) {
     g.flat_tex.clear();
     g.lights.clear();
     g.use.clear();
+    g.corners.clear();
+    g.shade.clear();
+    g.moving.clear();
     g.room = 0;
     g.world = SceneWorld{};
     if (g.dev) g.dev->Release();
@@ -336,6 +398,8 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
     world.update(f);
     if (world.levels != levels) {
         g.lights.clear();
+        g.corners.clear();
+        g.shade.clear();
         g.room = 0;
     }
     const SceneCamera &c = world.camera;
@@ -376,8 +440,7 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
         auto r = index.emplace(k, batches.size());
         if (r.second) batches.push_back({&p, t, {}, {}});
         Batch &b = batches[r.first->second];
-        if (level) b.level.push_back({q.key, &q});
-        else b.moving.push_back(&q);
+        (level ? b.level : b.moving).push_back({q.key, &q, nullptr});
     };
     const float eye[3] = {-(c.r[0] * c.t[0] + c.r[3] * c.t[1] + c.r[6] * c.t[2]),
                           -(c.r[1] * c.t[0] + c.r[4] * c.t[1] + c.r[7] * c.t[2]),
@@ -440,6 +503,39 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
             const ScenePoly &q = e.second;
             if (q.last_seen == world.frame() || q.prim.semi_trans || q.seen < 4 || q.away) continue;
             if (q.texture || !q.prim.textured) add(q, (IDirect3DTexture9 *)q.texture, true);
+        }
+    }
+    float n[3];
+    if (g.shade.size() > 60000) {
+        g.shade.clear();
+        g.corners.clear();
+    }
+    Corners here;
+    size_t moving = 0;
+    for (const Batch &b : batches) {
+        for (const Piece &i : b.level)
+            if (!g.shade.count(i.key) && face(*i.q, eye, n)) add_corners(g.corners, *i.q, n);
+        for (const Piece &i : b.moving)
+            if (face(*i.q, eye, n)) add_corners(here, *i.q, n);
+        moving += b.moving.size();
+    }
+    g.moving.assign(moving, Normals{});
+    moving = 0;
+    for (Batch &b : batches) {
+        for (Piece &i : b.level) {
+            auto r = g.shade.emplace(i.key, Normals{});
+            Normals &s0 = r.first->second;
+            /* Now and then again: neighbours come into sight later. */
+            if ((r.second || g.update - s0.at > 60 + i.key % 64) && face(*i.q, eye, n)) {
+                round_off(g.corners, *i.q, n, 0.45f, s0);
+                s0.at = g.update;
+            }
+            i.n = &s0;
+        }
+        for (Piece &i : b.moving) {
+            Normals &s0 = g.moving[moving++];
+            if (face(*i.q, eye, n)) round_off(here, *i.q, n, 0.1f, s0);
+            i.n = &s0;
         }
     }
     /* Lights the artists baked into the vertex colours: the brightest points
@@ -517,6 +613,101 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
     };
     std::sort(use.begin(), use.end(), [&](const Light &a, const Light &b) { return dist(a) < dist(b); });
     if (use.size() > o->auto_lights) use.resize(o->auto_lights);
+    /* The game lights what moves by other means than the level. Where the
+     * level's lights give it less than its painted shading, it gets a light of
+     * its own for the rest, above it on the camera's side. */
+    struct Body { float pos[3] = {}, rgb[3] = {}, n = 0, r = 0; };
+    std::unordered_map<uint32_t, Body> parts;
+    if (o->auto_lights && g.room > 0)
+        for (int pass = 0; pass < 2; pass++)
+            for (const Batch &b : batches)
+                for (const Piece &i : b.moving) {
+                    const ScenePoly &q = *i.q;
+                    const ScenePrim &p = q.prim;
+                    if (p.semi_trans || !p.object_key || !(q.source & SCENE_SRC_MOVING)) continue;
+                    Body &w = parts[p.object_key];
+                    for (uint32_t k = 0; k < p.nverts; k++)
+                        if (pass == 0) {
+                            w.n++;
+                            for (int j = 0; j < 3; j++) {
+                                w.pos[j] += q.pos[k][j] * s * fy[j];
+                                w.rgb[j] += p.textured && p.raw_texture ? 1.0f : std::pow((float)((p.rgb[k] >> (8 * j)) & 255) / 128.0f, 2.2f);
+                            }
+                        } else {
+                            float d2 = 0;
+                            for (int j = 0; j < 3; j++) d2 += std::pow(q.pos[k][j] * s * fy[j] - w.pos[j] / w.n, 2.0f);
+                            w.r = std::max(w.r, std::sqrt(d2));
+                        }
+                }
+    std::vector<Body> bodies;
+    for (auto &e : parts) {
+        Body b = e.second;
+        for (int j = 0; j < 3; j++) b.pos[j] /= b.n;
+        if (b.r > 0 && b.r < g.room * 0.4f) bodies.push_back(b);
+    }
+    std::sort(bodies.begin(), bodies.end(), [](const Body &a, const Body &b) { return std::tie(a.r, a.pos[0]) > std::tie(b.r, b.pos[0]); });
+    /* Parts that touch are one body. */
+    for (size_t i = 0; i < bodies.size(); i++)
+        for (size_t j = i + 1; j < bodies.size();) {
+            Body &a = bodies[i];
+            const Body &b = bodies[j];
+            float d2 = 0;
+            for (int k = 0; k < 3; k++) d2 += (a.pos[k] - b.pos[k]) * (a.pos[k] - b.pos[k]);
+            const float d = std::sqrt(d2);
+            if (d > (a.r + b.r) * 1.1f || std::max(a.r, d * b.n / (a.n + b.n) + b.r) > g.room * 0.4f) {
+                j++;
+                continue;
+            }
+            const float w = b.n / (a.n + b.n);
+            a.r = std::max(a.r + d * w, d * (1 - w) + b.r);
+            for (int k = 0; k < 3; k++) {
+                a.pos[k] += (b.pos[k] - a.pos[k]) * w;
+                a.rgb[k] += b.rgb[k];
+            }
+            a.n += b.n;
+            bodies.erase(bodies.begin() + (ptrdiff_t)j);
+            j = i + 1;
+        }
+    float at[3];
+    for (int j = 0; j < 3; j++) at[j] = eye[j] * s * fy[j];
+    auto away = [&](const Body &b) { return std::sqrt(std::pow(b.pos[0] - at[0], 2.0f) + std::pow(b.pos[1] - at[1], 2.0f) + std::pow(b.pos[2] - at[2], 2.0f)); };
+    std::sort(bodies.begin(), bodies.end(), [&](const Body &a, const Body &b) { return away(a) / a.r < away(b) / b.r; });
+    if (bodies.size() > 6) bodies.resize(6);
+    std::vector<Light> fill;
+    for (const Body &b : bodies) {
+        const float d = away(b);
+        if (d < b.r * 0.2f) continue;
+        Light l{};
+        l.reach = b.r * 4;
+        float to[3], shine[3] = {};
+        for (int j = 0; j < 3; j++) to[j] = (at[j] - b.pos[j]) / d;
+        for (int j = 0; j < 3; j++) l.pos[j] = b.pos[j] + b.r * (to[j] * 1.2f + (j == 1 ? 0.8f : 0));
+        for (const Light &e : use) {
+            float d2 = 0, facing = 0;
+            for (int j = 0; j < 3; j++) {
+                d2 += (e.pos[j] - b.pos[j]) * (e.pos[j] - b.pos[j]);
+                facing += (e.pos[j] - b.pos[j]) * to[j];
+            }
+            if (d2 > e.reach * e.reach * 16 || facing <= 0) continue;
+            const float unit2 = e.reach * e.reach / 16;
+            for (int j = 0; j < 3; j++) shine[j] += e.rgb[j] * unit2 / (d2 + unit2 * 0.1f) * facing / std::sqrt(d2 + 1e-6f);
+        }
+        const Light *was = nullptr;
+        for (const Light &e : g.fill)
+            if (std::pow(e.pos[0] - l.pos[0], 2.0f) + std::pow(e.pos[1] - l.pos[1], 2.0f) + std::pow(e.pos[2] - l.pos[2], 2.0f) < b.r * b.r * 4) was = &e;
+        float lack[3];
+        for (int j = 0; j < 3; j++) lack[j] = std::max(b.rgb[j] / b.n - shine[j], 0.0f);
+        const float grey = (lack[0] + lack[1] + lack[2]) / 3;
+        for (int j = 0; j < 3; j++) {
+            /* At the body this light comes to 0.38 of its strength. Pale and
+             * weaker than it lacks, since its surroundings get it too. */
+            l.rgb[j] = std::min((lack[j] + grey) * 0.5f / 0.38f * 0.35f, 2.0f);
+            if (was) l.rgb[j] = was->rgb[j] + (l.rgb[j] - was->rgb[j]) * 0.3f;
+        }
+        fill.push_back(l);
+    }
+    g.fill.swap(fill);
+    use.insert(use.end(), g.fill.begin(), g.fill.end());
     /* Remembered polygons keep their textures alive. */
     for (auto &m : world.memory())
         if (m.second.texture) g.keep.insert(m.second.texture);
@@ -616,14 +807,15 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
             std::vector<Vtx> vtx;
             std::vector<uint16_t> tri;
             uint64_t salt = 0;
-            auto emit = [&](const ScenePoly &q) {
+            auto emit = [&](const Piece &i) {
+                const ScenePoly &q = *i.q;
                 const ScenePrim &p = q.prim;
                 const uint16_t base = (uint16_t)vtx.size();
                 const Cell part = cell_of(p);
                 for (uint32_t k = 0; k < p.nverts; k++) {
                     float x[3];
                     for (int j = 0; j < 3; j++) x[j] = (q.from[k][j] + (q.pos[k][j] - q.from[k][j]) * alpha) * s;
-                    vtx.push_back({x[0], -x[1], x[2], diffuse(p, k, o->vertex_color, lit), ((float)p.u[k] - (float)part.x + 0.5f) / (float)part.n,
+                    vtx.push_back({x[0], -x[1], x[2], i.n->n[k][0], -i.n->n[k][1], i.n->n[k][2], diffuse(p, k, o->vertex_color, lit), ((float)p.u[k] - (float)part.x + 0.5f) / (float)part.n,
                                    ((float)p.v[k] - (float)part.y + 0.5f) / (float)part.n});
                 }
                 static const uint8_t kIdx[2][3] = {{0, 1, 2}, {1, 3, 2}};
@@ -638,10 +830,10 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
             for (const Piece &q : b.level) salt = (salt ^ q.key) * 1099511628211ull;
             salt ^= salt >> 32;
             for (const Piece &q : b.level)
-                if (vtx.size() < 65000) emit(*q.q);
+                if (vtx.size() < 65000) emit(q);
             salt = 0;
-            for (const ScenePoly *q : b.moving)
-                if (vtx.size() < 65000) emit(*q);
+            for (const Piece &q : b.moving)
+                if (vtx.size() < 65000) emit(q);
             d->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, (UINT)vtx.size(), (UINT)tri.size() / 3, tri.data(), D3DFMT_INDEX16,
                                       vtx.data(), sizeof(Vtx));
         }
