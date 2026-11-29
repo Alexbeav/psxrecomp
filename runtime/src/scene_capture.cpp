@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
 #include <new>
 #include <string>
@@ -48,6 +49,7 @@ struct State {
 
     std::vector<SceneVertex> vertices = std::vector<SceneVertex>(kVertexCap);
     uint32_t next_vertex = 1;
+    std::vector<uint32_t> before = std::vector<uint32_t>(kVertexCap);   /* by vertex: an earlier one with the same SXY */
     std::vector<SceneTransform> transforms = std::vector<SceneTransform>(kTransformCap);
     uint32_t next_transform = 1;
     bool have_transform = false;
@@ -212,6 +214,59 @@ uint32_t link(State &s, uint32_t word) {
     return v->id;
 }
 
+/* Vertices of different meshes can land on one pixel; the last one is not
+ * always the polygon's. Of the candidates, take the corners that lie closest
+ * together, were projected close together and share a transform. */
+void disambiguate(State &s, ScenePrim &p) {
+    static const uint32_t kMost = 6;
+    const SceneVertex *c[SCENE_PRIM_MAX_VERTS][kMost];
+    uint32_t n[SCENE_PRIM_MAX_VERTS] = {}, total = 1, corners[SCENE_PRIM_MAX_VERTS], used = 0;
+    /* Around the edge: a quad is two triangles. */
+    static const uint8_t kRound[4] = {0, 1, 3, 2};
+    for (uint32_t i = 0; i < p.nverts; i++) {
+        const uint32_t k = p.nverts == 4 ? kRound[i] : i;
+        const SceneVertex *v = p.vertex[k] == SCENE_NO_VERTEX ? nullptr : vertex_by_id(s, p.vertex[k]);
+        if (!v) continue;
+        corners[used++] = k;
+        const uint32_t sxy = v->packed_sxy;
+        while (v && v->packed_sxy == sxy && s.vblank - v->vblank <= s.window && n[k] < kMost) {
+            c[k][n[k]++] = v;
+            const uint32_t id = s.before[v->id % kVertexCap];
+            v = id && id < v->id ? vertex_by_id(s, id) : nullptr;
+        }
+        total *= n[k];
+    }
+    if (used < 2 || total < 2) return;
+    double best = 0;
+    uint32_t pick = 0;
+    for (uint32_t t = 0; t < total; t++) {
+        const SceneVertex *q[SCENE_PRIM_MAX_VERTS];
+        uint32_t rest = t, lo = 0xFFFFFFFFu, hi = 0, others = 0;
+        for (uint32_t i = 0; i < used; i++) {
+            q[i] = c[corners[i]][rest % n[corners[i]]];
+            rest /= n[corners[i]];
+            lo = std::min(lo, q[i]->id);
+            hi = std::max(hi, q[i]->id);
+            others += q[i]->transform != q[0]->transform;
+        }
+        double round = 1;
+        for (uint32_t i = 0; i < used; i++) {
+            const SceneVertex *a = q[i], *b = q[(i + 1) % used];
+            double d = 0;
+            for (int j = 0; j < 3; j++) d += (double)(a->view[j] - b->view[j]) * (a->view[j] - b->view[j]);
+            round += std::sqrt(d);
+        }
+        const double cost = round * std::sqrt(1 + (hi - lo) / 32.0) * (1 + 0.5 * others);
+        if (!t || cost < best) {
+            best = cost;
+            pick = t;
+        }
+    }
+    for (uint32_t i = 0; i < used; i++) {
+        p.vertex[corners[i]] = c[corners[i]][pick % n[corners[i]]]->id;
+        pick /= n[corners[i]];
+    }
+}
 
 }  // namespace
 
@@ -288,6 +343,7 @@ void scene_capture_gte_project(const SceneGteProjection *p) {
     v.packed_sxy = p->packed_sxy;
     v.sz = p->sz;
     s.projections++;
+    s.before[id % kVertexCap] = 0;
 
     auto it = s.by_sxy.find(p->packed_sxy);
     if (it != s.by_sxy.end()) {
@@ -296,6 +352,7 @@ void scene_capture_gte_project(const SceneGteProjection *p) {
             (old->view[0] != v.view[0] || old->view[1] != v.view[1] || old->view[2] != v.view[2])) {
             old->ambiguous = 1;
             v.ambiguous = 1;
+            s.before[id % kVertexCap] = old->id;
         }
         it->second = id;
     } else {
@@ -401,6 +458,7 @@ void scene_capture_gp0(const uint32_t *w, uint32_t count, uint32_t src_addr) {
         p.y[k] = (int16_t)sext11(vw[k] >> 16);
         p.vertex[k] = link(s, vw[k]);
     }
+    if (p.kind == SCENE_PRIM_POLY) disambiguate(s, p);
     s.prims.push_back(p);
 }
 

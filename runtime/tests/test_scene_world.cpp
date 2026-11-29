@@ -228,6 +228,47 @@ int main() {
         CHECK(door.memory().size() == 7);
     }
 
+    /* What rests moves with the camera (a hand, a weapon) and the far larger
+     * level does not: start over from the level. */
+    {
+        SceneWorld held;
+        for (int i = 0; i < 24; i++) {
+            s.camera(0, 0, 0, 2000);
+            for (int j = 0; j < 4; j++) s.tile(j * 200, 0, -1000);
+            if (i >= 6) {
+                s.room(i * 40);
+                for (int j = 0; j < 32; j++) s.tile(j * 100 - 1600, j * 7, 900);
+            }
+            held.update(s.frame());
+        }
+        CHECK(held.levels > 1);   /* one at the start */
+        CHECK(held.polys[10].source == SCENE_SRC_STATIC && held.polys[0].source != SCENE_SRC_STATIC);
+    }
+
+    /* Painted over the old picture before the scene, or copied from a picture
+     * of the game's own: left out. */
+    {
+        SceneWorld w2;
+        s.camera(0, 0, 0, 2000);
+        auto flat = [&](bool textured, uint16_t page) {
+            ScenePrim p{};
+            p.index = (uint32_t)s.prims.size();
+            p.kind = SCENE_PRIM_RECT;
+            p.nverts = 4;
+            p.textured = textured;
+            p.texpage = page;
+            s.prims.push_back(p);
+        };
+        flat(false, 0);          /* behind */
+        for (int i = 0; i < 6; i++) s.tile(-600 + i * 200, 0, 0);
+        flat(false, 0);          /* stays */
+        flat(true, 0x100);       /* 15-bit, its own picture */
+        flat(true, 0x10E);       /* 15-bit, elsewhere: stays */
+        flat(true, 0x000);       /* 4-bit: stays */
+        w2.update(s.frame());
+        CHECK(w2.flat.size() == 3);
+    }
+
     /* Nothing projected: no camera. */
     s.prims.clear();
     s.vertices.clear();

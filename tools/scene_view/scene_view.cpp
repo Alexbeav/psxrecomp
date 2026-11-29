@@ -54,7 +54,7 @@ static bool load(const char *path, std::vector<Frame> &out) {
 
 static void shot(int cw, int ch, const char *path, int front) {
     std::vector<uint32_t> px((size_t)cw * (size_t)ch);
-    if (!scene_d3d9_read(px.data(), front)) { std::puts(front ? "no front buffer" : "no back buffer"); return; }
+    if (!scene_d3d9_read(px.data(), cw, ch, front)) { std::puts(front ? "no front buffer" : "no back buffer"); return; }
     if (FILE *f = std::fopen(path, "wb")) {
         BITMAPFILEHEADER fh{};
         BITMAPINFOHEADER bh{};
