@@ -7,10 +7,12 @@
 #include <d3d9.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -24,7 +26,7 @@ namespace {
 struct Vtx { float x, y, z; DWORD c; float u, v; };
 constexpr DWORD kFvf = D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1;
 
-struct Light { float lum, rgb[3], pos[3]; };
+struct Light { float lum, rgb[3], pos[3], normal[3], reach = 0; };
 
 struct TexKey { uint32_t page, clut, window; };
 struct Texture { IDirect3DTexture9 *tex; uint32_t last_use; };
@@ -59,15 +61,18 @@ struct Device {
     std::unordered_set<void *> keep;
     SceneWorld world;
     std::vector<Light> lights;    /* recovered, world space */
-    float light_mean = 0;
+    float room = 0;                                   /* sight distance of late */
     char dump[512] = "";
 } g;
 
-uint32_t to_argb(uint16_t p, bool semi) {
+/* How much of a semi-transparent texel shows: half, all, all, a quarter. */
+uint32_t semi_alpha(uint32_t mode) { return mode == 0 ? 128 : mode == 3 ? 64 : 255; }
+
+uint32_t to_argb(uint16_t p, uint32_t semi) {
     if (p == 0) return 0;                             /* transparent texel */
     const uint32_t r = (p & 31) * 255 / 31, gg = ((p >> 5) & 31) * 255 / 31, b = ((p >> 10) & 31) * 255 / 31;
     /* Semi-transparency applies per texel where the STP bit is set. */
-    const uint32_t a = semi && (p & 0x8000) ? 128 : 255;
+    const uint32_t a = p & 0x8000 ? semi : 255;
     return (a << 24) | (r << 16) | (gg << 8) | b;
 }
 
@@ -76,7 +81,7 @@ IDirect3DTexture9 *texture_for(const SceneFrame &f, const TexKey &k) {
     static std::vector<uint32_t> px(256 * 256);
     const uint32_t px0 = (k.page & 15) * 64, py0 = ((k.page >> 4) & 1) * 256;
     const uint32_t depth = (k.page >> 7) & 3;
-    const bool semi = (k.window >> 31) != 0;
+    const uint32_t semi = k.window >> 31 ? semi_alpha((k.window >> 29) & 3) : 255;
     const uint32_t cx = (k.clut & 63) * 16, cy = (k.clut >> 6) & 511;
     const uint32_t mx = (k.window & 31) * 8, my = ((k.window >> 5) & 31) * 8;
     const uint32_t ox = ((k.window >> 10) & 31) * 8, oy = ((k.window >> 15) & 31) * 8;
@@ -153,8 +158,10 @@ IDirect3DTexture9 *texture_for(const SceneFrame &f, const TexKey &k) {
     return tex;
 }
 
-DWORD diffuse(const ScenePrim &p, uint32_t k, float vertex_color) {
-    if (p.textured && p.raw_texture) return 0xFF808080u;
+/* PS1 colour 128 is full. The device doubles it, or the vertex colour does
+ * (Remix does not take the doubling stage). */
+DWORD diffuse(const ScenePrim &p, uint32_t k, float vertex_color, bool twice) {
+    if (p.textured && p.raw_texture) return twice ? 0xFFFFFFFFu : 0xFF808080u;
     const uint32_t c = p.rgb[k];
     uint32_t r = c & 255, gg = (c >> 8) & 255, b = (c >> 16) & 255;
     if (p.textured && vertex_color < 1) {
@@ -163,7 +170,12 @@ DWORD diffuse(const ScenePrim &p, uint32_t k, float vertex_color) {
         gg = blend(gg);
         b = blend(b);
     }
-    const uint32_t a = p.semi_trans && !p.textured ? 128 : 255;
+    if (p.textured && twice) {
+        r = std::min(r * 2, 255u);
+        gg = std::min(gg * 2, 255u);
+        b = std::min(b * 2, 255u);
+    }
+    const uint32_t a = p.semi_trans && !p.textured ? semi_alpha((p.texpage >> 5) & 3) : 255;
     return (a << 24) | (r << 16) | (gg << 8) | b;
 }
 
@@ -179,10 +191,10 @@ void set_blend(const ScenePrim &p) {
     d->SetRenderState(D3DRS_DESTBLEND, mode == 0 ? D3DBLEND_INVSRCALPHA : D3DBLEND_ONE);
 }
 
-void set_stages(bool textured) {
+void set_stages(bool textured, bool twice) {
     IDirect3DDevice9 *d = g.dev;
     if (!textured) d->SetTexture(0, nullptr);
-    d->SetTextureStageState(0, D3DTSS_COLOROP, textured ? D3DTOP_MODULATE2X : D3DTOP_SELECTARG2);
+    d->SetTextureStageState(0, D3DTSS_COLOROP, !textured ? D3DTOP_SELECTARG2 : twice ? D3DTOP_MODULATE : D3DTOP_MODULATE2X);
     d->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
     d->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
     d->SetTextureStageState(0, D3DTSS_ALPHAOP, textured ? D3DTOP_MODULATE : D3DTOP_SELECTARG2);
@@ -191,7 +203,7 @@ void set_stages(bool textured) {
 }
 
 TexKey key_of(const ScenePrim &p) {
-    return {p.texpage & 0x19Fu, p.clut, p.tex_window | (p.semi_trans ? 0x80000000u : 0u)};
+    return {p.texpage & 0x19Fu, p.clut, (p.tex_window & 0xFFFFF) | (p.semi_trans ? 0x80000000u | (uint32_t)((p.texpage >> 5) & 3) << 29 : 0u)};
 }
 
 /* A page is decoded once per frame however many polygons sample it. */
@@ -218,6 +230,12 @@ extern "C" int scene_d3d9_open(void *hwnd, int width, int height, const char *dl
         scene_d3d9_close();
         return 0;
     };
+    /* Remix loads more of its own files by name, up to device creation. */
+    const std::string folder = dll ? std::string(dll).substr(0, std::string(dll).find_last_of("\\/")) : "";
+    struct Search {
+        explicit Search(const char *d) { SetDllDirectoryA(d); }
+        ~Search() { SetDllDirectoryA(nullptr); }
+    } search(dll ? folder.c_str() : nullptr);
     g.dll = dll ? LoadLibraryExA(dll, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH) : LoadLibraryA("d3d9.dll");
     if (!g.dll) return fail("d3d9.dll did not load", (long)GetLastError());
     typedef IDirect3D9 *(WINAPI *Create9)(UINT);
@@ -252,7 +270,7 @@ extern "C" void scene_d3d9_close(void) {
     g.flat_tex.clear();
     g.lights.clear();
     g.use.clear();
-    g.light_mean = 0;
+    g.room = 0;
     g.world = SceneWorld{};
     if (g.dev) g.dev->Release();
     if (g.d3d) g.d3d->Release();
@@ -335,7 +353,40 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
                           -(c.r[1] * c.t[0] + c.r[4] * c.t[1] + c.r[7] * c.t[2]),
                           -(c.r[2] * c.t[0] + c.r[5] * c.t[1] + c.r[8] * c.t[2])};
     std::vector<Light> bright;
-    double lum_sum = 0;
+    double far_sum = 0;
+    const float lift = o->auto_light_range > 0 ? o->auto_light_offset : g.room * 0.09f;
+    auto sample = [&](const ScenePoly &q) {
+        const ScenePrim &p = q.prim;
+        if (!o->auto_lights || (q.source & (SCENE_SRC_STATIC | SCENE_SRC_MOVING)) != SCENE_SRC_STATIC || p.semi_trans || p.raw_texture) return;
+        float e1[3], e2[3], n[3];
+        for (int j = 0; j < 3; j++) {
+            e1[j] = q.pos[1][j] - q.pos[0][j];
+            e2[j] = q.pos[2][j] - q.pos[0][j];
+        }
+        n[0] = e1[1] * e2[2] - e1[2] * e2[1];
+        n[1] = e1[2] * e2[0] - e1[0] * e2[2];
+        n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+        const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (len < 1e-3f) return;
+        /* The lit side is the one the camera sees. */
+        float side = 0;
+        for (int j = 0; j < 3; j++) side += n[j] * (eye[j] - q.pos[0][j]);
+        side = (side > 0 ? 1.0f : -1.0f) / len * lift;
+        for (uint32_t k = 0; k < p.nverts; k++) {
+            Light l{};
+            /* Shading multiplies display values; light adds up in linear ones. */
+            for (int j = 0; j < 3; j++) l.rgb[j] = std::pow((float)((p.rgb[k] >> (8 * j)) & 255) / 128.0f, 2.2f);
+            l.lum = std::max(l.rgb[0], std::max(l.rgb[1], l.rgb[2]));
+            for (int j = 0; j < 3; j++) {
+                l.pos[j] = (q.pos[k][j] * s + n[j] * side) * fy[j];
+                l.normal[j] = n[j] * (side < 0 ? -1.0f : 1.0f) / len * fy[j];
+            }
+            float far2 = 0;
+            for (int j = 0; j < 3; j++) far2 += (q.pos[k][j] - eye[j]) * (q.pos[k][j] - eye[j]);
+            far_sum += std::sqrt(far2) * s;
+            bright.push_back(l);
+        }
+    };
     for (const ScenePoly &q : world.polys) {
         const ScenePrim &p = q.prim;
         if (lit && subtractive(p)) continue;          /* a drawn shadow: real ones replace it */
@@ -349,86 +400,83 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
             }
         }
         add(q, t, level);
-        if (!o->auto_lights || q.source != SCENE_SRC_STATIC || p.semi_trans || p.raw_texture) continue;
-        float e1[3], e2[3], n[3];
-        for (int j = 0; j < 3; j++) {
-            e1[j] = q.pos[1][j] - q.pos[0][j];
-            e2[j] = q.pos[2][j] - q.pos[0][j];
-        }
-        n[0] = e1[1] * e2[2] - e1[2] * e2[1];
-        n[1] = e1[2] * e2[0] - e1[0] * e2[2];
-        n[2] = e1[0] * e2[1] - e1[1] * e2[0];
-        const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-        if (len < 1e-3f) continue;
-        /* The lit side is the one the camera sees. */
-        float side = 0;
-        for (int j = 0; j < 3; j++) side += n[j] * (eye[j] - q.pos[0][j]);
-        side = (side > 0 ? 1.0f : -1.0f) / len * o->auto_light_offset;
-        for (uint32_t k = 0; k < p.nverts; k++) {
-            Light l = {0, {(p.rgb[k] & 255) / 128.0f, ((p.rgb[k] >> 8) & 255) / 128.0f, ((p.rgb[k] >> 16) & 255) / 128.0f}, {}};
-            l.lum = std::max(l.rgb[0], std::max(l.rgb[1], l.rgb[2]));
-            for (int j = 0; j < 3; j++) l.pos[j] = (q.pos[k][j] * s + n[j] * side) * fy[j];
-            lum_sum += l.lum;
-            bright.push_back(l);
-        }
+        /* A remembered polygon has the shading of when it was last whole. */
+        if (&q < world.polys.data() + world.polys.size() - world.restored) sample(q);
     }
+    for (const ScenePoly &q : world.pieces) sample(q);
     if (o->remember && c.valid) {
-        /* What the game dropped for distance or for leaving its 4:3 picture.
-         * A polygon it would draw if it still existed (inside the picture,
-         * nearer than others it draws) is gone: forget it. */
-        float reach = 0;
-        auto project = [&](const ScenePoly &q, float xyz[4][3]) {
-            for (uint32_t k = 0; k < q.prim.nverts; k++)
-                for (int r = 0; r < 3; r++)
-                    xyz[k][r] = c.r[r * 3] * q.pos[k][0] + c.r[r * 3 + 1] * q.pos[k][1] + c.r[r * 3 + 2] * q.pos[k][2] + c.t[r];
-        };
-        float v[4][3];
-        for (const ScenePoly &q : world.polys)
-            if (q.source == SCENE_SRC_STATIC) {
-                project(q, v);
-                reach = std::max(reach, v[0][2]);
-            }
-        for (auto it = world.memory().begin(); it != world.memory().end();) {
-            ScenePoly &q = it->second;
-            if (q.last_seen == world.frame() || q.prim.semi_trans) { ++it; continue; }
-            if (q.seen < 4) {
-                if (world.frame() - q.last_seen > 60) it = world.memory().erase(it);
-                else ++it;
-                continue;
-            }
-            project(q, v);
-            bool inside = true;
-            for (uint32_t k = 0; k < q.prim.nverts; k++)
-                inside &= v[k][2] > c.h * 0.5f && v[k][2] < reach * 0.8f && std::fabs(v[k][0] * c.sx * c.h / v[k][2]) < W * 0.45f &&
-                          std::fabs(v[k][1] * c.sy * c.h / v[k][2]) < Hh * 0.45f;
-            const float e1x = v[1][0] / v[1][2] - v[0][0] / v[0][2], e1y = v[1][1] / v[1][2] - v[0][1] / v[0][2];
-            const float e2x = v[2][0] / v[2][2] - v[0][0] / v[0][2], e2y = v[2][1] / v[2][2] - v[0][1] / v[0][2];
-            const float now = e1x * e2y - e1y * e2x;
-            const float then = (float)(q.prim.x[1] - q.prim.x[0]) * (float)(q.prim.y[2] - q.prim.y[0]) -
-                               (float)(q.prim.y[1] - q.prim.y[0]) * (float)(q.prim.x[2] - q.prim.x[0]);
-            if (inside && now * then > 0) {
-                if (++q.misses > 8) { it = world.memory().erase(it); continue; }
-            }
+        /* What the game dropped for distance or for leaving its 4:3 picture. */
+        for (auto &e : world.memory()) {
+            const ScenePoly &q = e.second;
+            if (q.last_seen == world.frame() || q.prim.semi_trans || q.seen < 4 || q.away) continue;
             if (q.texture || !q.prim.textured) add(q, (IDirect3DTexture9 *)q.texture, true);
-            ++it;
         }
     }
     /* Lights the artists baked into the vertex colours: the brightest points
      * of the level, spread apart, kept where they were found. */
     if (!bright.empty()) {
-        const float mean = (float)(lum_sum / (double)bright.size());
-        g.light_mean = g.light_mean > 0 ? g.light_mean + (mean - g.light_mean) * 0.02f : mean;
+        const float sight = (float)(far_sum / (double)bright.size());
+        g.room = g.room > 0 ? g.room + (sight - g.room) * 0.01f : sight;
         std::sort(bright.begin(), bright.end(), [](const Light &a, const Light &b) { return a.lum > b.lum; });
-        const float sep = o->auto_light_range;
+        const float sep = o->auto_light_range > 0 ? o->auto_light_range : g.room * 0.35f;
+        for (Light &l : bright) l.reach = sep;
         for (const Light &q : bright) {
-            if (q.lum < g.light_mean * 0.6f) break;
+            if (q.lum < 0.002f) break;
             bool near_one = false;
             for (const Light &e : g.lights) {
                 const float x = e.pos[0] - q.pos[0], y = e.pos[1] - q.pos[1], z = e.pos[2] - q.pos[2];
                 near_one |= x * x + y * y + z * z < sep * sep;
             }
-            if (!near_one && g.lights.size() < 256) g.lights.push_back(q);
+            if (near_one || g.lights.size() >= 256) continue;
+            /* Bright for its surroundings: a dim place has its own lights. */
+            float around = 0, n = 0;
+            for (size_t i = 0; i < bright.size(); i += bright.size() / 300 + 1) {
+                const float x = bright[i].pos[0] - q.pos[0], y = bright[i].pos[1] - q.pos[1], z = bright[i].pos[2] - q.pos[2];
+                if (x * x + y * y + z * z > sep * sep * 4) continue;
+                around += bright[i].lum;
+                n++;
+            }
+            if (q.lum * n < around) continue;
+            g.lights.push_back(q);
+            for (float &v : g.lights.back().rgb) v = std::max(v, 0.001f) * 0.2f;
         }
+    }
+    /* Strengths: the lights together should shine on the level as the painted
+     * shading says. Each is scaled by what its surroundings lack or exceed. */
+    if (!bright.empty() && !g.lights.empty()) {
+        std::vector<std::array<float, 6>> sums(g.lights.size());
+        std::vector<float> share(g.lights.size());
+        const size_t step = bright.size() / 400 + 1;
+        for (size_t i = g.update % step; i < bright.size(); i += step) {
+            const Light &q = bright[i];
+            float shine[3] = {};
+            for (size_t j = 0; j < g.lights.size(); j++) {
+                const Light &l = g.lights[j];
+                float d2 = 0, facing = 0, dv[3];
+                for (int a = 0; a < 3; a++) {
+                    dv[a] = l.pos[a] - (q.pos[a] - q.normal[a] * lift);
+                    d2 += dv[a] * dv[a];
+                    facing += dv[a] * q.normal[a];
+                }
+                share[j] = 0;
+                if (d2 > l.reach * l.reach * 16 || facing <= 0) continue;
+                const float unit2 = l.reach * l.reach / 16;
+                share[j] = unit2 / (d2 + unit2 * 0.1f) * facing / std::sqrt(d2 + 1e-6f);
+                for (int a = 0; a < 3; a++) shine[a] += share[j] * l.rgb[a];
+            }
+            for (size_t j = 0; j < g.lights.size(); j++)
+                for (int a = 0; share[j] > 0 && a < 3; a++) {
+                    sums[j][a] += share[j] * q.rgb[a];
+                    sums[j][3 + a] += share[j] * shine[a];
+                }
+        }
+        for (size_t j = 0; j < g.lights.size(); j++)
+            for (int a = 0; a < 3; a++) {
+                if (sums[j][3 + a] < 1e-7f) continue;
+                const float by = std::sqrt(sums[j][a] / sums[j][3 + a]);
+                float &v = g.lights[j].rgb[a];
+                v = std::min(std::max(v * std::min(std::max(by, 0.6f), 1.6f), 1e-4f), 8.0f);
+            }
     }
     g.use = g.lights;
     std::vector<Light> &use = g.use;
@@ -462,6 +510,7 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
     g.frame++;
     SceneWorld &world = g.world;
     const SceneCamera c = world.between(alpha);
+    const bool lit = o->nlights + o->auto_lights != 0;
 
     const float s = o->unit_scale / c.k, W = g.display_w, Hh = g.display_h;
     /* The guest picture is shown 4:3 whatever its pixel count. */
@@ -501,7 +550,7 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
     d->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
 
     std::vector<D3DLIGHT9> lights;
-    auto add_light = [&](const float *pos, const float *rgb, float gain, float range, bool directional) {
+    auto add_light = [&](const float *pos, const float *rgb, float gain, float range, bool directional, float unit = 100) {
         D3DLIGHT9 l{};
         l.Type = directional ? D3DLIGHT_DIRECTIONAL : D3DLIGHT_POINT;
         l.Diffuse = {rgb[0] * gain, rgb[1] * gain, rgb[2] * gain, 1};
@@ -509,12 +558,12 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
         l.Position = {pos[0], pos[1], pos[2]};
         l.Direction = l.Position;
         l.Range = range > 0 ? range : 1000.0f;
-        l.Attenuation2 = 1.0f / (100.0f * 100.0f);
+        l.Attenuation2 = 1.0f / (unit * unit);
         lights.push_back(l);
     };
     for (uint32_t i = 0; i < o->nlights; i++)
         add_light(o->lights[i].pos, o->lights[i].color, 1, o->lights[i].range, o->lights[i].directional != 0);
-    for (const Light &l : g.use) add_light(l.pos, l.rgb, o->auto_light_gain, o->auto_light_range * 4, false);
+    for (const Light &l : g.use) add_light(l.pos, l.rgb, o->auto_light_gain, l.reach * 4, false, l.reach / 4);
 
     d->SetFVF(kFvf);
     size_t next_light = 0;
@@ -529,7 +578,7 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
                     if (on) d->SetLight(i, &lights[next_light++]);
                     d->LightEnable(i, on);
                 }
-            set_stages(b.first->textured != 0);
+            set_stages(b.first->textured != 0, lit);
             if (b.first->textured) d->SetTexture(0, b.tex);
             set_blend(*b.first);
             std::vector<Vtx> vtx;
@@ -541,7 +590,7 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
                 for (uint32_t k = 0; k < p.nverts; k++) {
                     float x[3];
                     for (int j = 0; j < 3; j++) x[j] = (q.from[k][j] + (q.pos[k][j] - q.from[k][j]) * alpha) * s;
-                    vtx.push_back({x[0], -x[1], x[2], diffuse(p, k, o->vertex_color), (p.u[k] + 0.5f) / 256.0f, (p.v[k] + 0.5f) / 256.0f});
+                    vtx.push_back({x[0], -x[1], x[2], diffuse(p, k, o->vertex_color, lit), (p.u[k] + 0.5f) / 256.0f, (p.v[k] + 0.5f) / 256.0f});
                 }
                 static const uint8_t kIdx[2][3] = {{0, 1, 2}, {1, 3, 2}};
                 for (uint32_t t = 0; t + 2 < p.nverts; t++, salt >>= 1) {
@@ -590,7 +639,7 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
                     q[k].y = p.y[0] + dy;
                     q[k].u = (p.u[0] + dx) / 256.0f;
                     q[k].v = (p.v[0] + dy) / 256.0f;
-                    q[k].c = diffuse(p, 0, 1);
+                    q[k].c = diffuse(p, 0, 1, lit);
                 }
             } else {
                 for (int k = 0; k < n; k++) {
@@ -598,7 +647,7 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
                     q[k].y = p.y[k];
                     q[k].u = (p.u[k] + 0.5f) / 256.0f;
                     q[k].v = (p.v[k] + 0.5f) / 256.0f;
-                    q[k].c = diffuse(p, (uint32_t)k, 1);
+                    q[k].c = diffuse(p, (uint32_t)k, 1, lit);
                 }
             }
             /* A bar across the whole picture crosses the wide picture too. */
@@ -626,7 +675,7 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
             rc.bottom = std::min(rc.bottom, (LONG)g.h);
             if (rc.left >= rc.right || rc.top >= rc.bottom) continue;
             d->SetScissorRect(&rc);
-            set_stages(p.textured != 0);
+            set_stages(p.textured != 0, lit);
             if (p.textured) d->SetTexture(0, g.flat_tex[i]);
             set_blend(p);
             if (p.kind == SCENE_PRIM_LINE) d->DrawPrimitiveUP(D3DPT_LINELIST, 1, q, sizeof(Vtx));

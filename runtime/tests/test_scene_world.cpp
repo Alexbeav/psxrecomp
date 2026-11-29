@@ -43,11 +43,18 @@ struct Scene {
         prims.clear();
         vertices.clear();
     }
+    /* Later vertices belong to a mesh with an origin of its own, at x. */
+    void room(int x) {
+        SceneTransform t = transforms[0];
+        t.id = (uint32_t)transforms.size() + 1;
+        for (int r = 0; r < 3; r++) t.tr[r] += (int)std::lround(t.rt[r * 3] * x / 4096.0);
+        transforms.push_back(t);
+    }
     uint32_t vertex(int x, int y, int z, int16_t *sx, int16_t *sy) {
-        const SceneTransform &t = transforms[0];
+        const SceneTransform &t = transforms.back();
         SceneVertex v{};
         v.id = next++;
-        v.transform = 1;
+        v.transform = t.id;
         const int in[3] = {x, y, z};
         for (int r = 0; r < 3; r++) {
             v.v[r] = (int16_t)in[r];
@@ -126,6 +133,100 @@ int main() {
     for (int i = 0; i < 6; i++) s.tile(-600 + i * 200, 0, 0);
     w.update(s.frame());
     CHECK(same(w.between(0), w.camera, 1e-6));
+
+    /* A slanted quad the game halved in the picture: the middles of its edges
+     * and then of those have no projection, and lie where its edges do. */
+    s.camera(0, 0, 0, 2000);
+    for (int i = 0; i < 6; i++) s.tile(-600 + i * 200, 0, 0);
+    {
+        int16_t x[25], y[25];
+        uint32_t id[25];
+        for (int i = 0; i < 25; i++) id[i] = SCENE_NO_VERTEX;
+        for (int i = 0; i < 4; i++) {
+            const int at = (i & 1) * 4 + (i >> 1) * 20;
+            id[at] = s.vertex(-800 + (i & 1) * 1600, -400 + (i >> 1) * 800, i == 3 ? 1200 : (i & 1) * 600, &x[at], &y[at]);
+        }
+        auto half = [&](int to, int a, int b) {
+            x[to] = (int16_t)((x[a] + x[b]) >> 1);
+            y[to] = (int16_t)((y[a] + y[b]) >> 1);
+        };
+        for (int step = 4; step > 1; step /= 2) {
+            for (int r = 0; r < 5; r += step)
+                for (int q = 0; q + step < 5; q += step) {
+                    half(r * 5 + q + step / 2, r * 5 + q, r * 5 + q + step);
+                    half((q + step / 2) * 5 + r, q * 5 + r, (q + step) * 5 + r);
+                }
+            if (step == 4) half(12, 10, 14);
+        }
+        half(6, 5, 7); half(8, 7, 9); half(16, 15, 17); half(18, 17, 19);
+        for (int r = 0; r < 4; r++)
+            for (int q = 0; q < 4; q++) {
+                ScenePrim p{};
+                p.index = (uint32_t)s.prims.size();
+                p.kind = SCENE_PRIM_POLY;
+                p.nverts = 4;
+                p.textured = 1;
+                p.texpage = 5;
+                for (int k = 0; k < 4; k++) {
+                    const int at = (r + (k >> 1)) * 5 + q + (k & 1);
+                    p.vertex[k] = id[at];
+                    p.x[k] = x[at];
+                    p.y[k] = y[at];
+                    p.u[k] = (uint8_t)((q + (k & 1)) * 16);
+                    p.v[k] = (uint8_t)((r + (k >> 1)) * 16);
+                }
+                s.prims.push_back(p);
+            }
+    }
+    w.update(s.frame());
+    CHECK(w.corners_open > 0 && w.corners_halved == w.corners_open);
+    CHECK(w.polys.size() == 22 && w.flat.empty());
+    for (size_t i = 6; i < w.polys.size(); i++)
+        for (int k = 0; k < 4; k++) CHECK(w.polys[i].pos[k][2] > -40 && w.polys[i].pos[k][2] < 1240);
+
+    /* Two rooms, each with its own origin: once the second has rested, it
+     * stays where it is and is remembered when it becomes the larger one,
+     * and the first keeps its place. */
+    {
+        SceneWorld rooms;
+        auto both = [&](int cx, int first, int second) {
+            s.camera(0, cx, 0, 2000);
+            for (int i = 0; i < first; i++) s.tile(-600 + i * 200, 0, 0);
+            s.room(1000);
+            for (int i = 0; i < second; i++) s.tile(i * 200 - 600, -300, 100);
+            rooms.update(s.frame());
+        };
+        for (int i = 0; i < 6; i++) both(-i * 10, 6, 3);
+        CHECK(rooms.polys.size() == 9 && rooms.polys[8].source == SCENE_SRC_STATIC);
+        CHECK(near_to(rooms.polys[6].pos[0][0], 400, 8) && near_to(rooms.polys[6].pos[0][2], 100, 8));
+        const float x = rooms.polys[6].pos[0][0];
+        both(-60, 0, 9);
+        CHECK(rooms.camera.valid && near_to(eye(rooms.camera, 0), 60, 8));
+        CHECK(near_to(rooms.polys[0].pos[0][0], x, 0.01));
+        CHECK(rooms.memory().size() >= 15);
+        /* Nothing known in sight: a new level. */
+        s.camera(0, 0, 0, 2000);
+        for (int i = 0; i < 9; i++) s.tile(i * 150 - 777, 33, 5);
+        rooms.update(s.frame());
+        CHECK(rooms.camera.valid && rooms.memory().size() == 9);
+    }
+
+    /* A tile that goes, with another behind it: forgotten. One outside the
+     * picture stays. */
+    {
+        SceneWorld door;
+        auto wall = [&](bool closed, bool aside) {
+            s.camera(0, 0, 0, 2000);
+            for (int i = 0; i < 6; i++) s.tile(-600 + i * 200, -100, 800);
+            if (closed) s.tile(-100, -100, 0);
+            if (aside) s.tile(3000, 0, 0);
+            door.update(s.frame());
+        };
+        for (int i = 0; i < 5; i++) wall(true, true);
+        CHECK(door.memory().size() == 8);
+        for (int i = 0; i < 5; i++) wall(false, false);
+        CHECK(door.memory().size() == 7);
+    }
 
     /* Nothing projected: no camera. */
     s.prims.clear();

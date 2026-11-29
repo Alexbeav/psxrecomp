@@ -5685,6 +5685,8 @@ static void handle_scene_dump(int id, const char *json)
                 else
                     SC_PUT("%s[%d,%d,%u]", j ? "," : "", e->x[j], e->y[j], e->vertex[j]);
             }
+            SC_PUT("],\"rgb\":[");
+            for (uint32_t j = 0; j < e->nverts; j++) SC_PUT("%s%u", j ? "," : "", e->rgb[j]);
             SC_PUT("]}");
         }
     }

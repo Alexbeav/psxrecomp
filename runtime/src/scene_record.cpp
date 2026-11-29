@@ -1,8 +1,8 @@
 /* Scene recorder: writes closed scene-capture frames to one binary file that
  * tools can replay without the game (docs/scene_capture.md, "Recording").
  *
- * PSX_SCENE_RECORD="<path>,<frames>" arms it; it records from the first frame
- * capture closes and stops after <frames>. Debug builds only. The file holds
+ * PSX_SCENE_RECORD="<path>,<frames>[,<skip>]" arms it; it records from the
+ * first frame capture closes, or after <skip> of them, and stops after <frames>. Debug builds only. The file holds
  * game data (VRAM), so it stays on the player's machine. */
 
 #include "scene_capture.h"
@@ -16,12 +16,13 @@
 namespace {
 
 FILE *s_file;
-uint32_t s_left;
+uint32_t s_left, s_skip;
 
 void put(const void *p, size_t n) { std::fwrite(p, 1, n, s_file); }
 
 void record_frame() {
     if (!s_file) return;
+    if (s_skip) { s_skip--; return; }
     const ScenePrim *p; const SceneVertex *v; const SceneTransform *t;
     SceneCaptureStats st;
     scene_capture_stats(&st);
@@ -52,9 +53,11 @@ extern "C" void scene_record_arm_from_env(void) {
     if (done) return;
     done = true;
     const char *env = std::getenv("PSX_SCENE_RECORD");
-    const char *comma = env ? std::strrchr(env, ',') : nullptr;
+    const char *comma = env ? std::strchr(env, ',') : nullptr;
     if (!comma) return;
-    s_left = (uint32_t)std::strtoul(comma + 1, nullptr, 10);
+    char *end = nullptr;
+    s_left = (uint32_t)std::strtoul(comma + 1, &end, 10);
+    if (*end == ',') s_skip = (uint32_t)std::strtoul(end + 1, nullptr, 10);
     s_file = s_left ? std::fopen(std::string(env, comma).c_str(), "wb") : nullptr;
     if (!s_file) return;
     const uint32_t head[4] = {0x4E435350u /* PSCN */, (uint32_t)sizeof(ScenePrim),

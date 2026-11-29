@@ -110,7 +110,7 @@ last frame. `what` is `prims`, `vertices` or `transforms`; `count` is at most
 
 ## Recording
 
-Debug builds: `PSX_SCENE_RECORD="<path>,<frames>"` writes closed frames with
+Debug builds: `PSX_SCENE_RECORD="<path>,<frames>[,<skip>]"` writes closed frames with
 the video memory they drew from, from the first frame after capture turns on.
 `tools/scene_view` plays such a file through the scene renderer
 (`docs/scene_render.md`). A recording holds game assets: keep it private.

@@ -28,17 +28,29 @@ default, every game, Windows only.
 | Mod | `mod_builtin_scene_render.c` | Options |
 | Recordings | `tools/scene_view` | Plays a scene recording without the game |
 
-**Camera.** Level geometry is projected through one matrix that nothing else
-shares, so the transform most vertices of a frame used is the world-to-view
-matrix. Its row lengths are the picture scale the game folds into it.
+**Camera.** The level rests, so the rotation most vertices of a frame share is
+the world-to-view rotation. Its row lengths are the picture scale the game
+folds into it. A mesh may have an origin of its own (a room, a door): a mesh
+that rested at a known place, recognised by its corners, places the eye, and
+the eye places the others. One that stays at its place for four frames is part
+of the level. When nothing known is in sight, a new level begins.
 
 **Corners without a projection.** Games cut near polygons into smaller ones
-and average the new corners in screen space. On a flat surface 1/z is linear in
+and average the new corners in screen space. A corner in the middle of an edge with known ends is placed
+there, round after round. For the rest: on a flat surface 1/z is linear in
 the picture, so it is fitted per connected patch of one material.
 
-**Lights.** PS1 games paint light into vertex colours. The brightest spots of
-the level that stay bright become sphere lights, and the painted shading is
-mixed out by the amount set.
+**Remembered level.** Level polygons keep their world position and are drawn
+when the game leaves them out: beyond its 4:3 picture or its distance. Pieces
+of a near polygon are replaced by the whole one when it is remembered. A
+remembered polygon is forgotten when the game shows something behind it (an
+opened door), and is not drawn from its back.
+
+**Lights.** PS1 games paint light into vertex colours. Sphere lights start at
+the brightest spots and their strengths are fitted, per colour and in linear
+light, so that together they shine on the level as the painted shading says.
+The fit follows flashing alarms. The painted shading is mixed out by the
+amount set.
 
 **Direct3D 9** because that is the interface RTX Remix takes. Without Remix
 the same calls draw the plain picture.
@@ -65,8 +77,8 @@ returns its counters; with `"shot":"<file.bmp>"` it writes the next picture.
 
 Alien Resurrection (Europe, SLES-02913) live, RTX Remix, 1280x720, RTX 3070,
 recorded input route, shaders cached: 117 to 148 presents a second in 3D
-scenes. The game's own scenes came at about 15 a second in that run, and one
-update cost 0.5 to 1.1 ms. Not tested yet: the window inside a real game
+scenes; one update cost 1.5 to 3 ms. The test machine ran the game itself below
+full speed. Not tested yet: the window inside a real game
 window, resizing, and the options in the menu.
 
 ## Known limits
@@ -74,5 +86,9 @@ window, resizing, and the options in the menu.
 - A polygon the game never drew cannot be remembered: the distance grows as
   the level is seen.
 - Some estimated corners miss and leave holes or slivers close to the camera.
+- Small far polygons are drawn from pixel positions; a few are linked wrongly
+  until the camera comes closer.
+- Remix 1.6.1 did not start on NVIDIA driver 610.88 and asks for 616.92; the
+  older build tested does.
 - Lines are not path traced.
 - Animated surfaces such as water are not recognised yet.

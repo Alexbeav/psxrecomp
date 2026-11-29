@@ -5,15 +5,18 @@
  * stable world positions, and the polygons the game has shown before but is
  * not drawing now (docs/scene_render.md).
  *
- * The camera needs no game knowledge. Level geometry is projected through
- * one matrix that nothing else shares, so the transform most vertices used
- * is the world-to-view matrix. Its row lengths are the picture scale the
- * game folds into it, which belongs to the projection. */
+ * The camera needs no game knowledge. The level rests, so the rotation most
+ * vertices used is the world-to-view rotation. Its row lengths are the
+ * picture scale the game folds into it, which belongs to the projection.
+ * Meshes that rest, each with an origin of its own, are put in one world by
+ * where the eye is from each. */
 
 #include "scene_capture.h"
 
 #include <array>
 #include <cstdint>
+#include <cstring>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -48,8 +51,14 @@ struct ScenePoly {
     uint64_t key;          /* static polygons: identity across frames */
     uint32_t last_seen;
     uint32_t seen;         /* frames it was drawn; animated surfaces stay low */
+    bool away;             /* remembered polygons: seen from behind, where the game never drew it */
     uint32_t misses;       /* frames it was due on screen and not drawn */
     void *texture;         /* the renderer's, kept with a remembered polygon */
+};
+
+struct SceneMatrixKey {
+    int32_t v[15];
+    bool operator<(const SceneMatrixKey &o) const { return std::memcmp(v, o.v, sizeof v) < 0; }
 };
 
 class SceneWorld {
@@ -57,19 +66,31 @@ public:
     /* Reads one frame. Later calls replace the result of the earlier ones,
      * except the remembered static polygons. */
     void update(const SceneFrame &f);
-    void forget() { memory_.clear(); k_ = 0; }
+    void forget() { memory_.clear(); objects_.clear(); corner_of_.clear(); k_ = 0; }
 
     SceneCamera camera{};
     SceneCamera previous{};                    /* the frame before; equal to camera after a cut */
     /* The camera at a point between the two, 0 to 1. */
     SceneCamera between(float a) const;
     std::vector<ScenePoly> polys;              /* this frame, submission order */
+    std::vector<ScenePoly> pieces;             /* subdivided parts replaced by their remembered polygon */
+    uint32_t restored = 0;                     /* the last polys are remembered ones drawn for their pieces */
     std::vector<ScenePrim> flat;               /* picture-space primitives, submission order */
     std::unordered_map<uint64_t, ScenePoly> &memory() { return memory_; }
     uint32_t frame() const { return frame_; }
+    uint32_t corners_open = 0, corners_halved = 0;   /* without a projection; of those, placed as middles of edges */
     int origin_x = 0, origin_y = 0;            /* the picture's corner in VRAM */
 
 private:
+    struct Group;
+    /* A mesh that stays where it is: part of the level. */
+    struct Object { float at[3] = {}, k = 1; uint32_t seen = 0, last = 0, corners = 0; };
+    SceneCamera locate(const SceneFrame &f, std::map<SceneMatrixKey, Group> &groups,
+                       std::unordered_map<uint32_t, const Group *> &group_of, SceneMatrixKey &main);
+    void whole();
+    void prune(const SceneFrame &f);
+    std::vector<Object> objects_;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> corner_of_;   /* local corner -> objects */
     std::unordered_map<uint64_t, ScenePoly> memory_;
     uint32_t frame_ = 0;
     float k_ = 0;

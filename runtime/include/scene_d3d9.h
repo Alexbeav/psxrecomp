@@ -26,7 +26,7 @@ typedef struct SceneD3d9Options {
     int   draw_hud;
     uint32_t auto_lights;  /* at most this many lights recovered from the baked vertex colours; 0 none */
     float auto_light_gain; /* brightness of those */
-    float auto_light_offset, auto_light_range;   /* distance off the lit surface and reach, renderer units */
+    float auto_light_offset, auto_light_range;   /* distance off the lit surface and spacing, renderer units; range 0 fits both to the level */
     float vertex_color;    /* 0 white, 1 the baked colours of the game; between mixes */
     int   remember;        /* also draw level polygons the game is not drawing now */
 } SceneD3d9Options;
