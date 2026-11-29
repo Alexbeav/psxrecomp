@@ -304,6 +304,24 @@ static void check_savestates(void) {
     free(expanded);
 }
 
+/* ---- capture evidence of a page that mixes code with its variables ---- */
+extern uint32_t g_dirty_ram_exec_pc_bitmap[], g_dirty_ram_exec_page_bitmap[];
+
+static void check_capture_evidence(void) {
+    const uint32_t pc = 0x000A8370u, word = pc >> 2, page = pc >> 12;
+    g_dirty_ram_exec_pc_bitmap[word >> 5] |= 1u << (word & 31u);
+    g_dirty_ram_exec_page_bitmap[page >> 5] |= 1u << (page & 31u);
+    psx_write_word(0x800A8374u, 1);
+    psx_write_half(0x800A836Eu, 1);
+    psx_write_byte(0x800A8FFFu, 1);
+    check((g_dirty_ram_exec_pc_bitmap[word >> 5] >> (word & 31u)) & 1u,
+          "a store beside an executed word keeps its evidence");
+    psx_write_byte(0x800A8372u, 1);
+    check(!((g_dirty_ram_exec_pc_bitmap[word >> 5] >> (word & 31u)) & 1u) &&
+          !((g_dirty_ram_exec_page_bitmap[page >> 5] >> (page & 31u)) & 1u),
+          "a store into an executed word drops the evidence of its page");
+}
+
 int main(void) {
     /* Process start and memory_init() without the mod: retail. */
     check_helpers_everywhere(0, "default geometry is retail 2 MiB mirroring");
@@ -326,6 +344,7 @@ int main(void) {
         check_dma(expanded);
     }
     check_savestates();
+    check_capture_evidence();
 
     if (failures == 0) printf("PASS  psx_ram_runtime_map (2 and 8 MiB, real memory/DMA/savestate paths)\n");
     return failures ? 1 : 0;
