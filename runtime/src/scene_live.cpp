@@ -166,8 +166,7 @@ void render_thread() {
         d.vertex_color = o.path_traced ? o.baked : 1.0f;
         d.auto_lights = o.path_traced ? 64 : 0;
         d.auto_light_gain = o.light_gain;
-        d.auto_light_offset = 60;
-        d.auto_light_range = 400;
+        d.auto_light_range = 0;
         double t = now_s();
         if (fresh) {
             const SceneFrame f = {cur.prims.data(), (uint32_t)cur.prims.size(), cur.vertices.data(), (uint32_t)cur.vertices.size(),
@@ -346,7 +345,7 @@ void scene_live_test_from_env(void) {
     std::snprintf(o.dll, sizeof o.dll, "%s", std::strcmp(env, "system") ? env : "");
     o.smooth = o.wide = o.remember = 1;
     o.path_traced = o.dll[0] != 0;
-    o.light_gain = 12;
+    o.light_gain = 3;
     o.baked = 0.3f;
     live().own_window = true;
     scene_live_start(&o);

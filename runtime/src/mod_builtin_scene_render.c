@@ -37,7 +37,7 @@ static void scene_render_request(void) {
     o.wide = text_is("wide", "true");
     o.remember = text_is("draw_distance", "true");
     o.max_fps = (uint32_t)number("limit", 0, 1000, 0);
-    o.light_gain = (float)number("light", 1, 400, 100) * 0.12f;
+    o.light_gain = (float)number("light", 1, 400, 100) * 0.03f;
     o.baked = (float)number("baked", 0, 100, 30) / 100.0f;
     scene_live_start(&o);
 }

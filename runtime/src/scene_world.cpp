@@ -4,8 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
-#include <map>
 
 namespace {
 
@@ -17,13 +17,8 @@ template <class T> const T *find(const T *p, uint32_t n, uint32_t id) {
 
 uint64_t mix(uint64_t h, uint64_t v) { return (h ^ v) * 1099511628211ull; }
 
-struct MatrixKey {
-    int32_t v[15];
-    bool operator<(const MatrixKey &o) const { return std::memcmp(v, o.v, sizeof v) < 0; }
-};
-
-MatrixKey matrix_key(const SceneTransform &t) {
-    MatrixKey k;
+SceneMatrixKey matrix_key(const SceneTransform &t) {
+    SceneMatrixKey k;
     for (int i = 0; i < 9; i++) k.v[i] = t.rt[i];
     for (int i = 0; i < 3; i++) k.v[9 + i] = t.tr[i];
     k.v[12] = t.h;
@@ -36,63 +31,227 @@ float eye_of(const SceneCamera &c, int j) {
     return -(c.r[j] * c.t[0] + c.r[3 + j] * c.t[1] + c.r[6 + j] * c.t[2]);
 }
 
-struct Corner { float view[3]; float world[3]; bool known, is_static; };
+struct Corner { float view[3]; float world[3]; bool known, is_static, halved; };
+
+uint64_t pack(const int16_t *v) { return (uint64_t)(uint16_t)v[0] << 32 | (uint64_t)(uint16_t)v[1] << 16 | (uint16_t)v[2]; }
 
 }  // namespace
 
-void SceneWorld::update(const SceneFrame &f) {
-    frame_++;
-    polys.clear();
-    flat.clear();
-
-    /* Camera: the transform most vertices share. */
-    std::map<MatrixKey, std::pair<uint32_t, const SceneTransform *>> votes;
-    uint32_t total = 0;
-    for (uint32_t i = 0; i < f.nvertices; i++) {
-        const SceneTransform *t = find(f.transforms, f.ntransforms, f.vertices[i].transform);
-        if (!t) continue;
-        auto &v = votes[matrix_key(*t)];
-        v.first++;
-        v.second = t;
-        total++;
-    }
-    const SceneTransform *best = nullptr;
+/* One transform of the frame, with the mesh it projected. */
+struct SceneWorld::Group {
+    const SceneTransform *t = nullptr;
     uint32_t n = 0;
-    for (auto &v : votes)
-        if (v.second.first > n) {
-            n = v.second.first;
-            best = v.second.second;
-        }
+    std::vector<uint64_t> mesh;      /* packed local corners */
+    float r[9], k, sx, sy;           /* rows without their lengths */
+    float move[3];                   /* translation without the picture scale */
+    float eye[3];                    /* the eye seen from this mesh's origin */
+    std::vector<std::pair<uint32_t, uint32_t>> like;   /* known objects with the same corners, and how many */
+    float at[3] = {};                /* its origin in the world, when static */
+    bool is_static = false;
+};
+
+/* A level may be one mesh or many, each with an origin of its own: rooms,
+ * doors, props. The camera's rotation is shared by all that rest, so the
+ * transforms with the same rotation as the level tell where the eye is from
+ * each origin; a mesh that rested at a known place then places the eye, and
+ * the eye places the others. */
+SceneCamera SceneWorld::locate(const SceneFrame &f, std::map<SceneMatrixKey, Group> &groups,
+                               std::unordered_map<uint32_t, const Group *> &group_of, SceneMatrixKey &main) {
+    static const uint32_t kRest = 4;   /* frames at one place before a mesh counts as resting */
+    static const uint32_t kNone = UINT32_MAX;
+    if (objects_.size() >= 4096) forget();
     SceneCamera c{};
     c.k = 1;
     c.sx = c.sy = 1;
     c.r[0] = c.r[4] = c.r[8] = 1;
     c.h = 320;
-    float len[3] = {1, 1, 1};
-    MatrixKey main{};
-    if (best) {
-        main = matrix_key(*best);
-        c.h = best->h;
-        c.ofx = best->ofx / 65536.0f;
-        c.ofy = best->ofy / 65536.0f;
+    uint32_t total = 0;
+    std::unordered_map<uint32_t, Group *> by_id;
+    for (uint32_t i = 0; i < f.nvertices; i++) {
+        Group *&g = by_id[f.vertices[i].transform];
+        if (!g) {
+            const SceneTransform *t = find(f.transforms, f.ntransforms, f.vertices[i].transform);
+            if (!t) continue;
+            g = &groups[matrix_key(*t)];
+            g->t = t;
+            group_of[t->id] = g;
+        }
+        g->n++;
+        total++;
+        if (g->mesh.size() < 512) g->mesh.push_back(pack(f.vertices[i].v));
+    }
+    std::vector<Group *> order;
+    for (auto &e : groups) {
+        Group &g = e.second;
+        float len[3];
         for (int r = 0; r < 3; r++) {
-            const float a = best->rt[r * 3] / 4096.0f, b = best->rt[r * 3 + 1] / 4096.0f, d = best->rt[r * 3 + 2] / 4096.0f;
+            const float a = g.t->rt[r * 3] / 4096.0f, b = g.t->rt[r * 3 + 1] / 4096.0f, d = g.t->rt[r * 3 + 2] / 4096.0f;
             len[r] = std::sqrt(a * a + b * b + d * d);
         }
-        c.valid = len[0] > 0.01f && len[1] > 0.01f && len[2] > 0.01f && n >= 12 && n * 3 >= total;
-    }
-    if (c.valid) {
-        /* A level keeps one world scale: lock it so positions stay equal. */
-        if (k_ <= 0 || std::fabs(len[2] / k_ - 1) > 0.05f) {
-            if (k_ > 0) memory_.clear();
-            k_ = len[2];
-        }
-        c.k = k_;
-        c.sx = len[0] / len[2];
-        c.sy = len[1] / len[2];
+        if (len[0] <= 0.01f || len[1] <= 0.01f || len[2] <= 0.01f) continue;
+        g.k = len[2];
+        g.sx = len[0] / len[2];
+        g.sy = len[1] / len[2];
         for (int r = 0; r < 3; r++) {
-            for (int j = 0; j < 3; j++) c.r[r * 3 + j] = best->rt[r * 3 + j] / 4096.0f / len[r];
-            c.t[r] = best->tr[r] / (len[r] / len[2]);
+            for (int j = 0; j < 3; j++) g.r[r * 3 + j] = g.t->rt[r * 3 + j] / 4096.0f / len[r];
+            g.move[r] = g.t->tr[r] / (len[r] / len[2]);
+        }
+        for (int j = 0; j < 3; j++) g.eye[j] = -(g.r[j] * g.move[0] + g.r[3 + j] * g.move[1] + g.r[6 + j] * g.move[2]);
+        order.push_back(&g);
+    }
+    std::stable_sort(order.begin(), order.end(), [](const Group *a, const Group *b) { return a->n > b->n; });
+
+    /* Transforms that turn together. */
+    struct Cluster { std::vector<Group *> g; uint32_t n = 0; };
+    std::vector<Cluster> clusters;
+    auto together = [](const Group &a, const Group &b) {
+        if (a.t->h != b.t->h || a.t->ofx != b.t->ofx || a.t->ofy != b.t->ofy) return false;
+        if (std::fabs(a.sx - b.sx) > 0.004f || std::fabs(a.sy - b.sy) > 0.004f) return false;
+        for (int i = 0; i < 9; i++)
+            if (std::fabs(a.r[i] - b.r[i]) > 0.0015f) return false;
+        return true;
+    };
+    for (Group *g : order) {
+        Cluster *in = nullptr;
+        for (Cluster &q : clusters)
+            if (together(*q.g[0], *g)) {
+                in = &q;
+                break;
+            }
+        if (!in) {
+            clusters.emplace_back();
+            in = &clusters.back();
+        }
+        in->g.push_back(g);
+        in->n += g->n;
+    }
+    std::stable_sort(clusters.begin(), clusters.end(), [](const Cluster &a, const Cluster &b) { return a.n > b.n; });
+
+    /* Is this mesh where that object rests, with the eye there? */
+    auto is_at = [](const Object &o, const Group &g, const float *eye) {
+        if (std::fabs(o.k / g.k - 1) > 0.02f) return false;
+        const float slack = 6 + (std::fabs(g.move[0]) + std::fabs(g.move[1]) + std::fabs(g.move[2])) / 2048;
+        for (int j = 0; j < 3; j++)
+            if (std::fabs(eye[j] - g.eye[j] - o.at[j]) > slack) return false;
+        return true;
+    };
+    for (Group *g : order) {
+        std::unordered_map<uint32_t, uint32_t> count;
+        const size_t step = g->mesh.size() > 64 ? g->mesh.size() / 64 : 1;
+        for (size_t i = 0; i < g->mesh.size(); i += step) {
+            const auto r = corner_of_.find(g->mesh[i]);
+            if (r == corner_of_.end()) continue;
+            for (const uint32_t id : r->second) count[id]++;
+        }
+        for (auto &e : count)
+            if (e.second >= 3) g->like.push_back(e);
+        std::sort(g->like.begin(), g->like.end());
+    }
+
+    /* The eye that the most resting corners agree on. */
+    const Cluster *level = nullptr;
+    const Group *anchor = nullptr;
+    float eye[3] = {}, anchor_at[3] = {};
+    for (size_t q = 0; q < clusters.size() && q < 4 && !level; q++) {
+        uint32_t most = 0;
+        float nearest = 0;
+        for (size_t i = 0; i < clusters[q].g.size() && i < 8; i++) {
+            const Group &g = *clusters[q].g[i];
+            for (auto &l : g.like) {
+                const Object &o = objects_[l.first];
+                if (o.seen < kRest || std::fabs(o.k / g.k - 1) > 0.02f) continue;
+                float e[3], far = 0;
+                for (int j = 0; j < 3; j++) {
+                    e[j] = o.at[j] + g.eye[j];
+                    far = std::max(far, std::fabs(e[j] - eye_of(camera, j)));
+                }
+                uint32_t score = 0;
+                for (const Group *m : clusters[q].g)
+                    for (auto &k : m->like)
+                        if (objects_[k.first].seen >= kRest && is_at(objects_[k.first], *m, e)) {
+                            score += m->n;
+                            break;
+                        }
+                if (score > most || (score == most && far < nearest)) {
+                    most = score;
+                    nearest = far;
+                    anchor = &g;
+                    std::memcpy(eye, e, sizeof eye);
+                    std::memcpy(anchor_at, o.at, sizeof anchor_at);
+                }
+            }
+        }
+        if (most >= 12) level = &clusters[q];
+        else anchor = nullptr;
+    }
+    bool fresh = false;
+    if (!level && !clusters.empty()) {
+        Group &g = *clusters[0].g[0];
+        if (g.n >= 12 && clusters[0].n * 3 >= total && (objects_.empty() || clusters[0].n >= 30)) {
+            /* Nothing known is in sight: another level. */
+            forget();
+            fresh = true;
+            level = &clusters[0];
+            anchor = &g;
+            k_ = g.k;
+            std::memcpy(eye, g.eye, sizeof eye);
+            std::memset(anchor_at, 0, sizeof anchor_at);
+        }
+    }
+    if (!order.empty()) {
+        const Group &g = anchor ? *anchor : *order[0];
+        main = matrix_key(*g.t);
+        c.h = g.t->h;
+        c.ofx = g.t->ofx / 65536.0f;
+        c.ofy = g.t->ofy / 65536.0f;
+    }
+    if (level) {
+        c.valid = true;
+        c.k = k_;
+        c.sx = anchor->sx;
+        c.sy = anchor->sy;
+        std::memcpy(c.r, anchor->r, sizeof c.r);
+        for (int r = 0; r < 3; r++)
+            c.t[r] = anchor->move[r] - (c.r[r * 3] * anchor_at[0] + c.r[r * 3 + 1] * anchor_at[1] + c.r[r * 3 + 2] * anchor_at[2]);
+
+        /* Place the others; what stays at one place is part of the level. */
+        for (Group *g : level->g) {
+            uint32_t found = kNone, spare = kNone;
+            if (fresh) g->like.clear();
+            for (auto &l : g->like) {
+                const Object &o = objects_[l.first];
+                if (is_at(o, *g, eye)) {
+                    if (found == kNone || o.seen > objects_[found].seen) found = l.first;
+                } else if (o.seen < kRest && o.last != frame_) {
+                    spare = l.first;
+                }
+            }
+            if (found == kNone) {
+                if (g->n < 3) continue;
+                found = spare;
+                if (found == kNone) {
+                    found = (uint32_t)objects_.size();
+                    objects_.emplace_back();
+                }
+                Object &o = objects_[found];
+                o.seen = fresh && g == anchor ? kRest : 0;
+                o.k = g->k;
+                for (int j = 0; j < 3; j++) o.at[j] = g == anchor ? anchor_at[j] : eye[j] - g->eye[j];
+            }
+            Object &o = objects_[found];
+            if (o.last != frame_ && o.seen < kRest) o.seen++;
+            o.last = frame_;
+            g->is_static = o.seen >= kRest;
+            g->k = o.k;
+            std::memcpy(g->at, o.at, sizeof g->at);
+            for (const uint64_t v : g->mesh) {
+                if (o.corners >= 65536) break;
+                std::vector<uint32_t> &l = corner_of_[v];
+                if (l.size() < 64 && std::find(l.begin(), l.end(), found) == l.end()) {
+                    l.push_back(found);
+                    o.corners++;
+                }
+            }
         }
     }
     /* A cut is a turn or a jump no moving camera makes in one frame. */
@@ -100,7 +259,21 @@ void SceneWorld::update(const SceneFrame &f) {
     float turn = 0, jump = 0;
     for (int i = 0; i < 9; i++) turn += previous.r[i] * c.r[i];
     for (int i = 0; i < 3; i++) jump = std::max(jump, std::fabs(eye_of(previous, i) - eye_of(c, i)));
-    if (!previous.valid || !c.valid || previous.k != c.k || previous.h != c.h || turn < 2.75f || jump > c.h * 2 * c.k) previous = c;
+    if (fresh || !previous.valid || !c.valid || previous.h != c.h || turn < 2.75f || jump > c.h * 2 * c.k) previous = c;
+    return c;
+}
+
+void SceneWorld::update(const SceneFrame &f) {
+    frame_++;
+    polys.clear();
+    flat.clear();
+    pieces.clear();
+    restored = 0;
+
+    std::map<SceneMatrixKey, Group> groups;
+    std::unordered_map<uint32_t, const Group *> group_of;
+    SceneMatrixKey main{};
+    const SceneCamera c = locate(f, groups, group_of, main);
     camera = c;
 
     /* The picture's corner: the draw area most polygons use. */
@@ -142,9 +315,10 @@ void SceneWorld::update(const SceneFrame &f) {
                 } else {
                     unproject(v->sx16 / 65536.0f, v->sy16 / 65536.0f, (float)v->view[2], q.view);
                 }
-                q.is_static = c.valid && !std::memcmp(matrix_key(*t).v, main.v, sizeof main.v);
+                const Group &g = *group_of[t->id];
+                q.is_static = c.valid && g.is_static;
                 if (q.is_static)
-                    for (int j = 0; j < 3; j++) q.world[j] = v->v[j] * c.k;
+                    for (int j = 0; j < 3; j++) q.world[j] = g.at[j] + v->v[j] * g.k;
                 else
                     to_world(q.view, q.world);
             }
@@ -174,7 +348,7 @@ void SceneWorld::update(const SceneFrame &f) {
             if (!r.second) parent[root(i)] = root(r.first->second);
         }
     }
-    struct Fit { double m[6] = {}, b[3] = {}; uint32_t n = 0; double a[3] = {}; bool ok = false; double off = 0; };
+    struct Fit { double m[6] = {}, b[3] = {}; uint32_t n = 0; double a[3] = {}; bool ok = false, is_static = true; double off = 0; };
     std::unordered_map<uint32_t, Fit> fits;
     for (uint32_t i = 0; i < f.nprims; i++) {
         const ScenePrim &p = f.prims[i];
@@ -188,6 +362,7 @@ void SceneWorld::update(const SceneFrame &f) {
             ft.m[3] += y * y; ft.m[4] += y; ft.m[5] += 1;
             ft.b[0] += x * w; ft.b[1] += y * w; ft.b[2] += w;
             ft.n++;
+            ft.is_static &= q.is_static;
         }
     }
     for (auto &e : fits) {
@@ -214,6 +389,74 @@ void SceneWorld::update(const SceneFrame &f) {
         }
     }
 
+    /* A corner halved from two known ones is the middle of their edge, where
+     * 1/z is their mean whatever the surface does elsewhere. Texture corners
+     * halve with it and tell the right pair. Each round solves one level of
+     * halving. */
+    struct Spot { int x, y, u, v; double w; bool is_static; };
+    std::unordered_map<uint32_t, std::unordered_map<uint32_t, std::vector<Spot>>> patches;
+    auto xy_of = [](int x, int y) { return (uint32_t)(uint16_t)x | (uint32_t)(uint16_t)y << 16; };
+    auto add_spot = [&](uint32_t patch, const Spot &n) {
+        std::vector<Spot> &l = patches[patch][xy_of(n.x, n.y)];
+        for (const Spot &e : l)
+            if (e.u == n.u && e.v == n.v) return;
+        l.push_back(n);
+    };
+    struct Open { uint32_t prim, k; };
+    std::vector<Open> open, still;
+    for (uint32_t i = 0; i < f.nprims; i++) {
+        const ScenePrim &p = f.prims[i];
+        if (p.kind != SCENE_PRIM_POLY || !partial[i] || p.semi_trans) continue;
+        for (uint32_t k = 0; k < p.nverts; k++) {
+            const Corner &q = corners[idx[i] + k];
+            if (q.known) add_spot(root(i), {p.x[k], p.y[k], p.u[k], p.v[k], 1.0 / q.view[2], q.is_static});
+            else open.push_back({i, k});
+        }
+    }
+    corners_open = (uint32_t)open.size();
+    for (int round = 0; round < 6 && !open.empty(); round++) {
+        std::vector<std::pair<Open, Spot>> solved;
+        still.clear();
+        for (const Open &e : open) {
+            const ScenePrim &p = f.prims[e.prim];
+            auto patch = patches.find(root(e.prim));
+            const int x = p.x[e.k], y = p.y[e.k], u = p.u[e.k], v = p.v[e.k];
+            int best_d = 1 << 30;
+            double w = 0;
+            bool still_part = false;
+            if (patch != patches.end())
+                for (const auto &cell : patch->second)
+                    for (const Spot &a : cell.second) {
+                        const int dx = a.x - x, dy = a.y - y, d = dx * dx + dy * dy;
+                        if (d >= best_d || (!dx && !dy)) continue;
+                        for (int t = 0; t < 4; t++) {
+                            const auto o = patch->second.find(xy_of(x - dx + (t & 1), y - dy + (t >> 1)));
+                            if (o == patch->second.end()) continue;
+                            for (const Spot &b : o->second) {
+                                if (p.textured && (std::abs(a.u + b.u - 2 * u) > 2 || std::abs(a.v + b.v - 2 * v) > 2)) continue;
+                                best_d = d;
+                                w = (a.w + b.w) * 0.5;
+                                still_part = a.is_static && b.is_static;
+                            }
+                        }
+                    }
+            if (best_d < 1 << 30) solved.push_back({e, {x, y, u, v, w, still_part}});
+            else still.push_back(e);
+        }
+        if (solved.empty()) break;
+        for (const auto &e : solved) {
+            const ScenePrim &p = f.prims[e.first.prim];
+            Corner &q = corners[idx[e.first.prim] + e.first.k];
+            unproject((float)p.x[e.first.k], (float)p.y[e.first.k], (float)(1.0 / e.second.w), q.view);
+            to_world(q.view, q.world);
+            q.halved = true;
+            q.is_static = e.second.is_static;
+            add_spot(root(e.first.prim), e.second);
+        }
+        open.swap(still);
+    }
+    corners_halved = corners_open - (uint32_t)open.size();
+
     std::unordered_map<uint64_t, std::vector<std::array<float, 12>>> now;
     for (uint32_t i = 0; i < f.nprims; i++) {
         const ScenePrim &p = f.prims[i];
@@ -223,7 +466,7 @@ void SceneWorld::update(const SceneFrame &f) {
         double mean = 0;
         for (uint32_t k = 0; k < p.nverts; k++) {
             q[k] = corners[idx[i] + k];
-            if (q[k].known) {
+            if (q[k].known || q[k].halved) {
                 known++;
                 mean += 1.0 / q[k].view[2];
             }
@@ -235,7 +478,9 @@ void SceneWorld::update(const SceneFrame &f) {
         o.prim = p;
         if (known) mean /= known;
         for (uint32_t k = 0; k < p.nverts; k++) {
-            if (!q[k].known) {
+            if (q[k].halved) {
+                o.source |= SCENE_SRC_ESTIMATED | (q[k].is_static ? SCENE_SRC_STATIC : SCENE_SRC_MOVING);
+            } else if (!q[k].known) {
                 double w = mean;
                 if (ft != fits.end() && ft->second.ok) {
                     const double v = ft->second.a[0] * p.x[k] + ft->second.a[1] * p.y[k] + ft->second.a[2];
@@ -243,7 +488,7 @@ void SceneWorld::update(const SceneFrame &f) {
                 }
                 unproject(p.x[k], p.y[k], (float)(1.0 / w), q[k].view);
                 to_world(q[k].view, q[k].world);
-                o.source |= SCENE_SRC_ESTIMATED;
+                o.source |= SCENE_SRC_ESTIMATED | (plane && ft->second.is_static ? SCENE_SRC_STATIC : SCENE_SRC_MOVING);
             } else {
                 o.source |= q[k].is_static ? SCENE_SRC_STATIC : SCENE_SRC_MOVING;
             }
@@ -253,7 +498,7 @@ void SceneWorld::update(const SceneFrame &f) {
         /* The same polygon a frame ago: same texture corners and the same
          * model corners, in the order the game draws such polygons. */
         std::memcpy(o.from, o.pos, sizeof o.pos);
-        if (o.source != SCENE_SRC_STATIC) {
+        if (o.source & SCENE_SRC_MOVING) {
             uint64_t id = mix(mix(1469598103934665603ull, (uint64_t)p.texpage << 16 | p.clut), (uint64_t)p.nverts << 1 | p.semi_trans);
             for (uint32_t k = 0; k < p.nverts; k++) {
                 id = mix(id, (uint64_t)p.u[k] << 8 | p.v[k]);
@@ -296,6 +541,192 @@ void SceneWorld::update(const SceneFrame &f) {
         polys.push_back(o);
     }
     last_.swap(now);
+    whole();
+    prune(f);
+}
+
+/* A remembered polygon is gone when the game shows something behind it, inside
+ * the game's picture. */
+void SceneWorld::prune(const SceneFrame &f) {
+    const SceneCamera &c = camera;
+    if (!c.valid) return;
+    static const int kW = 64, kH = 40, kStep = 8;
+    static float depth[kW * kH], front[kW * kH];
+    float reach = 0, v[4][3];
+    std::fill(depth, depth + kW * kH, 0.0f);
+    const float fx = 0.9f * (float)f.display_w / (c.h * c.sx), fy = 0.9f * (float)f.display_h / (c.h * c.sy);
+    auto project = [&](const ScenePoly &q) {
+        for (uint32_t k = 0; k < q.prim.nverts; k++)
+            for (int r = 0; r < 3; r++)
+                v[k][r] = c.r[r * 3] * q.pos[k][0] + c.r[r * 3 + 1] * q.pos[k][1] + c.r[r * 3 + 2] * q.pos[k][2] + c.t[r];
+    };
+    auto cross = [](const float *a, const float *b, float *o) {
+        o[0] = a[1] * b[2] - a[2] * b[1];
+        o[1] = a[2] * b[0] - a[0] * b[2];
+        o[2] = a[0] * b[1] - a[1] * b[0];
+    };
+    /* Calls hit(point, depth) for the grid points the polygon in v covers. */
+    auto each = [&](uint32_t nverts, int step, auto hit) {
+        static const uint8_t kTri[2][3] = {{0, 1, 2}, {1, 3, 2}};
+        for (uint32_t t = 0; t + 2 < nverts; t++) {
+            const float *a = v[kTri[t][0]], *b = v[kTri[t][1]], *d = v[kTri[t][2]];
+            if (a[2] <= 0 && b[2] <= 0 && d[2] <= 0) continue;
+            int x0 = 0, x1 = kW - 1, y0 = 0, y1 = kH - 1;
+            if (a[2] > 1 && b[2] > 1 && d[2] > 1) {
+                const float px[3] = {a[0] / a[2], b[0] / b[2], d[0] / d[2]}, py[3] = {a[1] / a[2], b[1] / b[2], d[1] / d[2]};
+                auto col = [&](float q) { return (int)std::floor(std::min(std::max((q / fx + 0.5f) * kW - 0.5f, -1.0f), (float)kW)); };
+                auto row = [&](float q) { return (int)std::floor(std::min(std::max((q / fy + 0.5f) * kH - 0.5f, -1.0f), (float)kH)); };
+                x0 = std::max(x0, col(std::min({px[0], px[1], px[2]})));
+                x1 = std::min(x1, col(std::max({px[0], px[1], px[2]})) + 1);
+                y0 = std::max(y0, row(std::min({py[0], py[1], py[2]})));
+                y1 = std::min(y1, row(std::max({py[0], py[1], py[2]})) + 1);
+            }
+            float x[3], y[3], z[3];
+            cross(b, d, x);
+            cross(d, a, y);
+            cross(a, b, z);
+            const float det = a[0] * x[0] + a[1] * x[1] + a[2] * x[2];
+            for (int gy = (y0 + step - 1) / step * step; gy <= y1; gy += step)
+                for (int gx = (x0 + step - 1) / step * step; gx <= x1; gx += step) {
+                    const float lx = (((float)gx + 0.5f) / kW - 0.5f) * fx, ly = (((float)gy + 0.5f) / kH - 0.5f) * fy;
+                    const float p = lx * x[0] + ly * x[1] + x[2], q = lx * y[0] + ly * y[1] + y[2], r = lx * z[0] + ly * z[1] + z[2];
+                    if (!((p > 0 && q > 0 && r > 0) || (p < 0 && q < 0 && r < 0))) continue;
+                    const float at = det / (p + q + r);
+                    if (at > 1) hit(gy * kW + gx, at);
+                }
+        }
+    };
+    for (const ScenePoly &q : polys) {
+        if (q.prim.semi_trans) continue;
+        project(q);
+        if (q.source == SCENE_SRC_STATIC) reach = std::max(reach, v[0][2]);
+        each(q.prim.nverts, 1, [&](int i, float at) {
+            if (depth[i] == 0 || at < depth[i]) depth[i] = at;
+        });
+    }
+    /* Nothing there: as far as the game draws. */
+    for (float &d : depth)
+        if (d == 0) d = reach * 0.8f;
+    /* The nearest around each point, so that edges do not count. */
+    for (int y = 0; y < kH; y++)
+        for (int x = 0; x < kW; x++) {
+            float &m = front[y * kW + x];
+            m = depth[y * kW + x];
+            for (int dy = std::max(y - 1, 0); dy <= std::min(y + 1, kH - 1); dy++)
+                for (int dx = std::max(x - 1, 0); dx <= std::min(x + 1, kW - 1); dx++) m = std::min(m, depth[dy * kW + dx]);
+        }
+    for (auto it = memory_.begin(); it != memory_.end();) {
+        ScenePoly &q = it->second;
+        if (q.last_seen == frame_ || (q.seen >= 4 && q.prim.semi_trans)) {
+            ++it;
+            continue;
+        }
+        if (q.seen < 4) {
+            if (frame_ - q.last_seen > 60) it = memory_.erase(it);
+            else ++it;
+            continue;
+        }
+        project(q);
+        /* Its side, by its plane: corners behind the camera do not matter. */
+        float n[3];
+        cross(v[1], v[2], n);
+        const float now = v[0][0] * n[0] + v[0][1] * n[1] + v[0][2] * n[2];
+        const float then = (float)(q.prim.x[1] - q.prim.x[0]) * (float)(q.prim.y[2] - q.prim.y[0]) -
+                           (float)(q.prim.y[1] - q.prim.y[0]) * (float)(q.prim.x[2] - q.prim.x[0]);
+        q.away = now * then <= 0;
+        bool gone = false;
+        if (!q.away) {
+            /* Large ones by the grid, small ones by points of their own,
+             * where one in plain sight that is not drawn is gone too. */
+            each(q.prim.nverts, kStep, [&](int i, float at) { gone |= at < front[i] * 0.96f - 16; });
+            for (uint32_t k = 0; !gone && k <= q.prim.nverts; k++) {
+                float m[3] = {};
+                for (uint32_t e = 0; e < q.prim.nverts; e++)
+                    for (int j = 0; j < 3; j++) m[j] += v[e][j] / (float)q.prim.nverts * (k ? 0.5f : 1.0f) + (k && k - 1 == e ? v[e][j] * 0.5f : 0);
+                if (m[2] <= 1) continue;
+                const float x = (m[0] / m[2] / fx + 0.5f) * kW, y = (m[1] / m[2] / fy + 0.5f) * kH;
+                if (x >= 0 && y >= 0 && x < kW && y < kH) gone = m[2] < front[(int)y * kW + (int)x] * 1.03f + 16;
+            }
+        }
+        if (gone && ++q.misses > 3) it = memory_.erase(it);
+        else ++it;
+    }
+}
+
+/* A piece of a level polygon whose corners were estimated, when the polygon
+ * itself is remembered from further away: that one is exact and has no seams,
+ * so it is drawn in place of its pieces. */
+void SceneWorld::whole() {
+    auto material = [](const ScenePrim &p) { return (uint64_t)p.texpage << 32 | (uint64_t)p.clut << 8 | p.semi_trans; };
+    auto is_piece = [](const ScenePoly &o) { return o.source == (SCENE_SRC_STATIC | SCENE_SRC_ESTIMATED) && o.prim.textured; };
+    std::unordered_map<uint64_t, std::vector<uint64_t>> by;
+    for (const ScenePoly &o : polys)
+        if (is_piece(o)) by[material(o.prim)];
+    if (by.empty() || !camera.valid) return;
+    for (const auto &m : memory_) {
+        if (m.second.seen < 4) continue;
+        const auto l = by.find(material(m.second.prim));
+        if (l != by.end()) l->second.push_back(m.first);
+    }
+    /* Where in triangle abc a point lies, and how far off its plane. */
+    auto inside = [](const float *a, const float *b, const float *c, const float *x, float *off, float *s, float *t) {
+        float e1[3], e2[3], d[3], n[3];
+        for (int j = 0; j < 3; j++) { e1[j] = b[j] - a[j]; e2[j] = c[j] - a[j]; d[j] = x[j] - a[j]; }
+        n[0] = e1[1] * e2[2] - e1[2] * e2[1];
+        n[1] = e1[2] * e2[0] - e1[0] * e2[2];
+        n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+        const float nn = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+        if (nn < 1e-6f) return false;
+        *off = std::fabs(n[0] * d[0] + n[1] * d[1] + n[2] * d[2]) / std::sqrt(nn);
+        auto triple = [&](const float *p, const float *q) {
+            return (p[1] * q[2] - p[2] * q[1]) * n[0] + (p[2] * q[0] - p[0] * q[2]) * n[1] + (p[0] * q[1] - p[1] * q[0]) * n[2];
+        };
+        *s = triple(d, e2) / nn;
+        *t = triple(e1, d) / nn;
+        return *s > -0.04f && *t > -0.04f && *s + *t < 1.04f;
+    };
+    std::vector<ScenePoly> kept;
+    std::vector<uint64_t> drawn;
+    for (const ScenePoly &o : polys) {
+        bool found = false;
+        if (is_piece(o)) {
+            float x[3] = {}, u = 0, v = 0, z = camera.t[2];
+            for (uint32_t k = 0; k < o.prim.nverts; k++) {
+                for (int j = 0; j < 3; j++) x[j] += o.pos[k][j] / (float)o.prim.nverts;
+                u += (float)o.prim.u[k] / (float)o.prim.nverts;
+                v += (float)o.prim.v[k] / (float)o.prim.nverts;
+            }
+            for (int j = 0; j < 3; j++) z += camera.r[6 + j] * x[j];
+            /* Corners sit on whole pixels, so depth errs with distance. */
+            const float slack = 8 + std::fabs(z) * 0.03f;
+            for (const uint64_t key : by[material(o.prim)]) {
+                ScenePoly &m = memory_[key];
+                static const uint8_t kTri[2][3] = {{0, 1, 2}, {1, 3, 2}};
+                for (uint32_t i = 0; !found && i + 2 < m.prim.nverts; i++) {
+                    float off, s, t;
+                    const uint8_t *q = kTri[i];
+                    if (!inside(m.pos[q[0]], m.pos[q[1]], m.pos[q[2]], x, &off, &s, &t) || off > slack) continue;
+                    const float mu = m.prim.u[q[0]] + s * (m.prim.u[q[1]] - m.prim.u[q[0]]) + t * (m.prim.u[q[2]] - m.prim.u[q[0]]);
+                    const float mv = m.prim.v[q[0]] + s * (m.prim.v[q[1]] - m.prim.v[q[0]]) + t * (m.prim.v[q[2]] - m.prim.v[q[0]]);
+                    if (std::fabs(mu - u) > 6 || std::fabs(mv - v) > 6) continue;
+                    found = true;
+                    if (m.last_seen != frame_) {
+                        m.last_seen = frame_;
+                        m.misses = 0;
+                        drawn.push_back(key);
+                    }
+                }
+                if (found) break;
+            }
+        }
+        (found ? pieces : kept).push_back(o);
+    }
+    polys.swap(kept);
+    restored = (uint32_t)drawn.size();
+    for (const uint64_t key : drawn) {
+        polys.push_back(memory_[key]);
+        std::memcpy(polys.back().from, polys.back().pos, sizeof polys.back().pos);
+    }
 }
 
 SceneCamera SceneWorld::between(float a) const {
