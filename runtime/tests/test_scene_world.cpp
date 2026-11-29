@@ -184,6 +184,28 @@ int main() {
     for (size_t i = 6; i < w.polys.size(); i++)
         for (int k = 0; k < 4; k++) CHECK(w.polys[i].pos[k][2] > -40 && w.polys[i].pos[k][2] < 1240);
 
+    /* Larger than the GPU draws: left out, and a quad keeps the half that fits. */
+    {
+        SceneWorld big;
+        s.camera(0, 0, 0, 2000);
+        for (int i = 0; i < 6; i++) s.tile(-600 + i * 200, 0, 0);
+        ScenePrim p{};
+        p.kind = SCENE_PRIM_POLY;
+        p.nverts = 4;
+        for (uint32_t &id : p.vertex) id = SCENE_NO_VERTEX;
+        p.x[0] = p.x[2] = -400;
+        p.x[1] = p.x[3] = 600;
+        p.y[2] = p.y[3] = 500;
+        s.prims.push_back(p);
+        p.x[3] = 1000;
+        s.prims.push_back(p);
+        p.x[2] = -466;
+        p.x[1] = 1023;
+        s.prims.push_back(p);
+        big.update(s.frame());
+        CHECK(big.flat.size() == 2 && big.flat[0].nverts == 4 && big.flat[1].nverts == 3);
+    }
+
     /* Two rooms, each with its own origin: once the second has rested, it
      * stays where it is and is remembered when it becomes the larger one,
      * and the first keeps its place. */
