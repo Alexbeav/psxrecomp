@@ -6,6 +6,7 @@
 
 #include "scene_world.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -289,6 +290,33 @@ int main() {
         flat(true, 0x000);       /* 4-bit: stays */
         w2.update(s.frame());
         CHECK(w2.flat.size() == 3);
+    }
+
+    /* A game that paints what is far black: learnt on the way there, and taken
+     * back on what is seen from afar later. */
+    {
+        SceneWorld far;
+        Scene v;
+        auto look = [&](int tz) {
+            v.camera(0, 0, 0, tz);
+            for (int i = 0; i < 32; i++) v.tile(-800 + i % 8 * 200, -400 + i / 8 * 200, i * 100);
+            for (size_t i = 0; i < v.prims.size(); i++) {
+                ScenePrim &p = v.prims[i];
+                p.textured = true;
+                const double z = tz + (double)i * 100;
+                const uint32_t c = (uint32_t)(128 * std::min(std::max((11000 - z) / 5000, 0.0), 1.0));
+                for (uint32_t k = 0; k < 4; k++) p.rgb[k] = c * 0x10101u;
+            }
+            far.update(v.frame());
+        };
+        for (int i = 0; i < 12; i++) look(14000);
+        CHECK(far.left(20000) == 1 && far.polys[0].prim.rgb[0] == 0);
+        for (int tz = 14000; tz > 2000; tz -= 100) look(tz);
+        CHECK(far.left(3000) > 0.9f && far.left(14000) < 0.1f);
+        CHECK(far.polys[0].prim.rgb[0] == 0x808080u);
+        look(14000);
+        CHECK((far.polys[0].prim.rgb[0] & 255) > 40 && (far.polys[0].prim.rgb[0] & 255) <= 64);
+        CHECK(far.polys[0].drawn[0] == 0);
     }
 
     /* Nothing projected: no camera. */
