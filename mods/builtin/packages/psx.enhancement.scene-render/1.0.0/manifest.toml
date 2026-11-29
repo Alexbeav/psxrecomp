@@ -1,0 +1,143 @@
+format_version = 11
+id = "psx.enhancement.scene-render"
+version = "1.0.0"
+name = "3D Scene Renderer"
+author = "psxrecomp"
+description = "Redraws the game's own 3D scenes on the graphics card with a real camera: smooth motion between game frames, a wide picture, and a level that stays visible past the game's draw distance. With an RTX Remix runtime of your own it is path traced, with real lights, shadows and fog. Windows only. Menus and movies show as always."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "*"
+
+[[feature]]
+id = "scene-render"
+name = "3D Scene Renderer"
+description = "Disabled by default. Guest timing, logic and saves are untouched."
+group = "Visual"
+default_enabled = false
+
+[[option]]
+feature = "scene-render"
+id = "renderer"
+label = "Renderer"
+description = "Plain uses the game's own colours. Path traced needs the RTX Remix runtime selected below and a ray-tracing graphics card."
+group = "Visual"
+type = "choice"
+default = "plain"
+
+[[option.choice]]
+value = "plain"
+label = "Plain"
+
+[[option.choice]]
+value = "path_traced"
+label = "Path traced"
+
+[[option]]
+feature = "scene-render"
+id = "smooth"
+label = "Smooth motion"
+description = "Moves the camera and objects between game frames. Adds one game frame of delay to the picture."
+group = "Visual"
+type = "boolean"
+default = "true"
+
+[[option]]
+feature = "scene-render"
+id = "limit"
+label = "Frame limit"
+description = "Most pictures per second."
+group = "Visual"
+type = "choice"
+default = "0"
+
+[[option.choice]]
+value = "30"
+label = "30"
+
+[[option.choice]]
+value = "60"
+label = "60"
+
+[[option.choice]]
+value = "90"
+label = "90"
+
+[[option.choice]]
+value = "120"
+label = "120"
+
+[[option.choice]]
+value = "144"
+label = "144"
+
+[[option.choice]]
+value = "240"
+label = "240"
+
+[[option.choice]]
+value = "360"
+label = "360"
+
+[[option.choice]]
+value = "0"
+label = "Unlimited"
+
+[[option]]
+feature = "scene-render"
+id = "wide"
+label = "Fill the window"
+description = "Shows the 3D scene as wide as the window. Off keeps 4:3."
+group = "Visual"
+type = "boolean"
+default = "true"
+
+[[option]]
+feature = "scene-render"
+id = "draw_distance"
+label = "Keep the level visible"
+description = "Keeps drawing parts of the level the game has shown before and dropped for distance."
+group = "Visual"
+type = "boolean"
+default = "true"
+
+[[option]]
+feature = "scene-render"
+id = "light"
+label = "Light strength (%)"
+description = "Path traced only: brightness of the lights recovered from the level."
+group = "Visual"
+type = "integer"
+min = 1
+max = 400
+step = 1
+default = 100
+
+[[option]]
+feature = "scene-render"
+id = "baked"
+label = "Baked shading (%)"
+description = "Path traced only: how much of the shading painted into the level stays."
+group = "Visual"
+type = "integer"
+min = 0
+max = 100
+step = 1
+default = 30
+
+[[resource]]
+feature = "scene-render"
+id = "runtime"
+label = "RTX Remix runtime"
+description = "The d3d9.dll of an RTX Remix runtime, in its own folder with the files it came with."
+format = "file"
+file_patterns = "d3d9.dll"
+file_description = "RTX Remix d3d9.dll"
+required = false
+when = { renderer = "path_traced" }
+
+[[plugin]]
+feature = "scene-render"
+id = "psx.scene-render"
+netplay = "host_only"

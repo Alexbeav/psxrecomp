@@ -1,0 +1,94 @@
+# Scene renderer
+
+The scene renderer redraws the game's own 3D scenes on the graphics card. It
+reads scene capture (`docs/scene_capture.md`), rebuilds a world with a camera
+from it, and draws that world with Direct3D 9. It needs no per-game code. The
+game runs and draws as always; the renderer only covers its picture while a 3D
+scene shows, and steps aside for menus, movies and loading.
+
+Mod: `psx.enhancement.scene-render` ("3D Scene Renderer"), built in, off by
+default, every game, Windows only.
+
+| Option | What it does |
+|---|---|
+| Renderer | Plain: the game's own colours. Path traced: through an RTX Remix runtime the player supplies. |
+| Smooth motion | Draws moments between game frames: the camera and the objects really move, pictures are not blended. Adds one game frame of delay to the picture. |
+| Frame limit | 30 to 360, or unlimited |
+| Fill the window | The 3D scene is as wide as the window; off keeps 4:3 |
+| Keep the level visible | Draws parts of the level the game showed before and dropped for distance |
+| Light strength, Baked shading | Path traced only |
+
+## How it works
+
+| Part | File | Job |
+|---|---|---|
+| World | `scene_world.cpp` | Camera, positions, remembered level, motion between frames |
+| Drawing | `scene_d3d9.cpp` | Textures from video memory, batches, lights, Direct3D 9 |
+| Live | `scene_live.cpp` | Window over the game, render thread, frame limit |
+| Mod | `mod_builtin_scene_render.c` | Options |
+| Recordings | `tools/scene_view` | Plays a scene recording without the game |
+
+**Camera.** The level rests, so the rotation most vertices of a frame share is
+the world-to-view rotation. Its row lengths are the picture scale the game
+folds into it. A mesh may have an origin of its own (a room, a door): a mesh
+that rested at a known place, recognised by its corners, places the eye, and
+the eye places the others. One that stays at its place for four frames is part
+of the level. When nothing known is in sight, a new level begins.
+
+**Corners without a projection.** Games cut near polygons into smaller ones
+and average the new corners in screen space. A corner in the middle of an edge with known ends is placed
+there, round after round. For the rest: on a flat surface 1/z is linear in
+the picture, so it is fitted per connected patch of one material.
+
+**Remembered level.** Level polygons keep their world position and are drawn
+when the game leaves them out: beyond its 4:3 picture or its distance. Pieces
+of a near polygon are replaced by the whole one when it is remembered. A
+remembered polygon is forgotten when the game shows something behind it (an
+opened door), and is not drawn from its back.
+
+**Lights.** PS1 games paint light into vertex colours. Sphere lights start at
+the brightest spots and their strengths are fitted, per colour and in linear
+light, so that together they shine on the level as the painted shading says.
+The fit follows flashing alarms. The painted shading is mixed out by the
+amount set.
+
+**Direct3D 9** because that is the interface RTX Remix takes. Without Remix
+the same calls draw the plain picture.
+
+## RTX Remix
+
+The player chooses the `d3d9.dll` of a Remix runtime that sits in its own
+folder with its files. Remix reads `rtx.conf` and `dxvk.conf` from the folder
+the game starts in. Settings used in the tests are in `docs/scene_render/`.
+
+The first run compiles shaders for minutes. The Remix build tested covers the
+picture with a wait screen meanwhile and runs near 30 frames a second until it
+ends. Later runs load the shaders from a cache beside the game. Debug builds
+can stop during that first compile because their watchdog takes the stall for
+a hang; set `PSX_STARVATION_TIMEOUT_US=0` for that run.
+
+## Debug
+
+`PSX_SCENE_LIVE_TEST="<path of d3d9.dll>"` or `"system"` starts the renderer
+in a window of its own in a run that has none. The debug server's `scene_live`
+returns its counters; with `"shot":"<file.bmp>"` it writes the next picture.
+
+## Measured
+
+Alien Resurrection (Europe, SLES-02913) live, RTX Remix, 1280x720, RTX 3070,
+recorded input route, shaders cached: 117 to 148 presents a second in 3D
+scenes; one update cost 1.5 to 3 ms. The test machine ran the game itself below
+full speed. Not tested yet: the window inside a real game
+window, resizing, and the options in the menu.
+
+## Known limits
+
+- A polygon the game never drew cannot be remembered: the distance grows as
+  the level is seen.
+- Some estimated corners miss and leave holes or slivers close to the camera.
+- Small far polygons are drawn from pixel positions; a few are linked wrongly
+  until the camera comes closer.
+- Remix 1.6.1 did not start on NVIDIA driver 610.88 and asks for 616.92; the
+  older build tested does.
+- Lines are not path traced.
+- Animated surfaces such as water are not recognised yet.

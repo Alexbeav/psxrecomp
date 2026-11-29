@@ -1,0 +1,711 @@
+/* Direct3D 9 fixed-function scene renderer. Contract: include/scene_d3d9.h. */
+
+#include "scene_d3d9.h"
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <d3d9.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#define XXH_INLINE_ALL
+#include "../third_party/xxhash.h"
+
+namespace {
+
+struct Vtx { float x, y, z; DWORD c; float u, v; };
+constexpr DWORD kFvf = D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1;
+
+struct Light { float lum, rgb[3], pos[3], normal[3], reach = 0; };
+
+struct TexKey { uint32_t page, clut, window; };
+struct Texture { IDirect3DTexture9 *tex; uint32_t last_use; };
+
+struct Piece { uint64_t key; const ScenePoly *q; };
+struct Batch {
+    const ScenePrim *first;
+    IDirect3DTexture9 *tex;
+    std::vector<Piece> level;       /* unmoving polygons */
+    std::vector<const ScenePoly *> moving;
+};
+
+/* What a decoded page was made of, so an untouched one is not decoded again. */
+struct Decoded { IDirect3DTexture9 *tex; uint64_t hash; uint32_t blocks; std::vector<uint16_t> clut; };
+
+struct Device {
+    HMODULE dll = nullptr;
+    IDirect3D9 *d3d = nullptr;
+    IDirect3DDevice9 *dev = nullptr;
+    int w = 0, h = 0;
+    uint32_t frame = 0;
+    std::vector<uint16_t> vram;                       /* of the last update */
+    uint32_t changed[32] = {};                        /* update each 64x256 block last changed */
+    std::map<std::pair<uint64_t, uint32_t>, Decoded> decoded;
+    D3DPRESENT_PARAMETERS pp{};
+    std::unordered_map<uint64_t, Texture> textures;   /* content hash -> texture */
+    uint32_t update = 0;
+    float display_w = 320, display_h = 240;
+    std::vector<Batch> batches;
+    std::vector<Light> use;
+    std::vector<IDirect3DTexture9 *> flat_tex;
+    std::unordered_set<void *> keep;
+    SceneWorld world;
+    std::vector<Light> lights;    /* recovered, world space */
+    float room = 0;                                   /* sight distance of late */
+    char dump[512] = "";
+} g;
+
+/* How much of a semi-transparent texel shows: half, all, all, a quarter. */
+uint32_t semi_alpha(uint32_t mode) { return mode == 0 ? 128 : mode == 3 ? 64 : 255; }
+
+uint32_t to_argb(uint16_t p, uint32_t semi) {
+    if (p == 0) return 0;                             /* transparent texel */
+    const uint32_t r = (p & 31) * 255 / 31, gg = ((p >> 5) & 31) * 255 / 31, b = ((p >> 10) & 31) * 255 / 31;
+    /* Semi-transparency applies per texel where the STP bit is set. */
+    const uint32_t a = p & 0x8000 ? semi : 255;
+    return (a << 24) | (r << 16) | (gg << 8) | b;
+}
+
+/* Decodes the 256x256 page the primitive samples, with its palette. */
+IDirect3DTexture9 *texture_for(const SceneFrame &f, const TexKey &k) {
+    static std::vector<uint32_t> px(256 * 256);
+    const uint32_t px0 = (k.page & 15) * 64, py0 = ((k.page >> 4) & 1) * 256;
+    const uint32_t depth = (k.page >> 7) & 3;
+    const uint32_t semi = k.window >> 31 ? semi_alpha((k.window >> 29) & 3) : 255;
+    const uint32_t cx = (k.clut & 63) * 16, cy = (k.clut >> 6) & 511;
+    const uint32_t mx = (k.window & 31) * 8, my = ((k.window >> 5) & 31) * 8;
+    const uint32_t ox = ((k.window >> 10) & 31) * 8, oy = ((k.window >> 15) & 31) * 8;
+    uint32_t blocks = 0;
+    for (uint32_t i = 0; i < (depth == 0 ? 1u : depth == 1 ? 2u : 4u); i++)
+        blocks = std::max(blocks, g.changed[(py0 ? 16 : 0) + (((k.page & 15) + i) & 15)]);
+    const std::pair<uint64_t, uint32_t> id((uint64_t)k.page << 32 | k.clut, k.window);
+    const uint32_t entries = depth == 0 ? 16 : depth == 1 ? 256 : 0;
+    std::vector<uint16_t> clut(entries);
+    for (uint32_t i = 0; i < entries; i++) clut[i] = f.vram[cy * 1024 + ((cx + i) & 1023)];
+    auto was = g.decoded.find(id);
+    if (was != g.decoded.end() && was->second.blocks >= blocks && was->second.clut == clut) {
+        auto t = g.textures.find(was->second.hash);
+        if (t != g.textures.end() && t->second.tex == was->second.tex) {
+            t->second.last_use = g.update;
+            return t->second.tex;
+        }
+    }
+    uint64_t hash = 1469598103934665603ull;
+    for (uint32_t v = 0; v < 256; v++)
+        for (uint32_t u = 0; u < 256; u++) {
+            const uint32_t tu = (u & ~mx) | (ox & mx), tv = (v & ~my) | (oy & my);
+            const uint16_t *row = f.vram + ((py0 + tv) & 511) * 1024;
+            uint16_t t;
+            if (depth == 0) {
+                const uint16_t w = row[(px0 + tu / 4) & 1023];
+                t = f.vram[cy * 1024 + ((cx + ((w >> ((tu & 3) * 4)) & 15)) & 1023)];
+            } else if (depth == 1) {
+                const uint16_t w = row[(px0 + tu / 2) & 1023];
+                t = f.vram[cy * 1024 + ((cx + ((w >> ((tu & 1) * 8)) & 255)) & 1023)];
+            } else {
+                t = row[(px0 + tu) & 1023];
+            }
+            const uint32_t c = to_argb(t, semi);
+            px[v * 256 + u] = c;
+            hash = (hash ^ c) * 1099511628211ull;
+        }
+    auto it = g.textures.find(hash);
+    if (it != g.textures.end()) {
+        it->second.last_use = g.update;
+        g.decoded[id] = {it->second.tex, hash, g.update, std::move(clut)};
+        return it->second.tex;
+    }
+    IDirect3DTexture9 *tex = nullptr;
+    if (FAILED(g.dev->CreateTexture(256, 256, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr))) return nullptr;
+    D3DLOCKED_RECT lr;
+    if (SUCCEEDED(tex->LockRect(0, &lr, nullptr, 0))) {
+        for (uint32_t v = 0; v < 256; v++)
+            std::memcpy((char *)lr.pBits + v * lr.Pitch, &px[v * 256], 1024);
+        tex->UnlockRect(0);
+    }
+    g.textures[hash] = {tex, g.update};
+    g.decoded[id] = {tex, hash, g.update, std::move(clut)};
+    if (g.dump[0]) {
+        char path[600];
+        std::snprintf(path, sizeof path, "%s/%016llX.bmp", g.dump, (unsigned long long)XXH3_64bits(px.data(), 256 * 256 * 4));
+        if (FILE *o = std::fopen(path, "wb")) {
+            BITMAPFILEHEADER fh{};
+            BITMAPINFOHEADER bh{};
+            bh.biSize = sizeof bh;
+            bh.biWidth = 256;
+            bh.biHeight = -256;
+            bh.biPlanes = 1;
+            bh.biBitCount = 32;
+            fh.bfType = 0x4D42;
+            fh.bfOffBits = sizeof fh + sizeof bh;
+            fh.bfSize = fh.bfOffBits + 256 * 256 * 4;
+            std::fwrite(&fh, sizeof fh, 1, o);
+            std::fwrite(&bh, sizeof bh, 1, o);
+            std::fwrite(px.data(), 4, 256 * 256, o);
+            std::fclose(o);
+        }
+    }
+    return tex;
+}
+
+/* PS1 colour 128 is full. The device doubles it, or the vertex colour does
+ * (Remix does not take the doubling stage). */
+DWORD diffuse(const ScenePrim &p, uint32_t k, float vertex_color, bool twice) {
+    if (p.textured && p.raw_texture) return twice ? 0xFFFFFFFFu : 0xFF808080u;
+    const uint32_t c = p.rgb[k];
+    uint32_t r = c & 255, gg = (c >> 8) & 255, b = (c >> 16) & 255;
+    if (p.textured && vertex_color < 1) {
+        auto blend = [&](uint32_t v) { return (uint32_t)(128 + ((float)v - 128) * vertex_color); };
+        r = blend(r);
+        gg = blend(gg);
+        b = blend(b);
+    }
+    if (p.textured && twice) {
+        r = std::min(r * 2, 255u);
+        gg = std::min(gg * 2, 255u);
+        b = std::min(b * 2, 255u);
+    }
+    const uint32_t a = p.semi_trans && !p.textured ? semi_alpha((p.texpage >> 5) & 3) : 255;
+    return (a << 24) | (r << 16) | (gg << 8) | b;
+}
+
+void set_blend(const ScenePrim &p) {
+    IDirect3DDevice9 *d = g.dev;
+    d->SetRenderState(D3DRS_ALPHATESTENABLE, p.textured && !p.semi_trans);
+    d->SetRenderState(D3DRS_ALPHABLENDENABLE, p.semi_trans);
+    d->SetRenderState(D3DRS_ZWRITEENABLE, !p.semi_trans);
+    if (!p.semi_trans) return;
+    const uint32_t mode = (p.texpage >> 5) & 3;
+    d->SetRenderState(D3DRS_BLENDOP, mode == 2 ? D3DBLENDOP_REVSUBTRACT : D3DBLENDOP_ADD);
+    d->SetRenderState(D3DRS_SRCBLEND, mode == 2 ? D3DBLEND_ONE : D3DBLEND_SRCALPHA);
+    d->SetRenderState(D3DRS_DESTBLEND, mode == 0 ? D3DBLEND_INVSRCALPHA : D3DBLEND_ONE);
+}
+
+void set_stages(bool textured, bool twice) {
+    IDirect3DDevice9 *d = g.dev;
+    if (!textured) d->SetTexture(0, nullptr);
+    d->SetTextureStageState(0, D3DTSS_COLOROP, !textured ? D3DTOP_SELECTARG2 : twice ? D3DTOP_MODULATE : D3DTOP_MODULATE2X);
+    d->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    d->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    d->SetTextureStageState(0, D3DTSS_ALPHAOP, textured ? D3DTOP_MODULATE : D3DTOP_SELECTARG2);
+    d->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+    d->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+}
+
+TexKey key_of(const ScenePrim &p) {
+    return {p.texpage & 0x19Fu, p.clut, (p.tex_window & 0xFFFFF) | (p.semi_trans ? 0x80000000u | (uint32_t)((p.texpage >> 5) & 3) << 29 : 0u)};
+}
+
+/* A page is decoded once per frame however many polygons sample it. */
+struct FrameTextures {
+    const SceneFrame &f;
+    std::map<std::pair<uint64_t, uint32_t>, IDirect3DTexture9 *> have;
+    IDirect3DTexture9 *get(const ScenePrim &p) {
+        const TexKey k = key_of(p);
+        auto r = have.emplace(std::make_pair((uint64_t)k.page << 32 | k.clut, k.window), nullptr);
+        if (r.second) r.first->second = texture_for(f, k);
+        return r.first->second;
+    }
+};
+
+}  // namespace
+
+extern "C" void scene_d3d9_dump_textures(const char *dir) {
+    std::snprintf(g.dump, sizeof g.dump, "%s", dir ? dir : "");
+}
+
+extern "C" int scene_d3d9_open(void *hwnd, int width, int height, const char *dll, char *err, uint32_t err_size) {
+    auto fail = [&](const char *what, long code) {
+        std::snprintf(err, err_size, "%s (0x%08lX)", what, (unsigned long)code);
+        scene_d3d9_close();
+        return 0;
+    };
+    /* Remix loads more of its own files by name, up to device creation. */
+    const std::string folder = dll ? std::string(dll).substr(0, std::string(dll).find_last_of("\\/")) : "";
+    struct Search {
+        explicit Search(const char *d) { SetDllDirectoryA(d); }
+        ~Search() { SetDllDirectoryA(nullptr); }
+    } search(dll ? folder.c_str() : nullptr);
+    g.dll = dll ? LoadLibraryExA(dll, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH) : LoadLibraryA("d3d9.dll");
+    if (!g.dll) return fail("d3d9.dll did not load", (long)GetLastError());
+    typedef IDirect3D9 *(WINAPI *Create9)(UINT);
+    Create9 create = (Create9)(void *)GetProcAddress(g.dll, "Direct3DCreate9");
+    if (!create || !(g.d3d = create(D3D_SDK_VERSION))) return fail("Direct3DCreate9 failed", 0);
+    D3DPRESENT_PARAMETERS &pp = g.pp;
+    pp = {};
+    pp.BackBufferWidth = (UINT)width;
+    pp.BackBufferHeight = (UINT)height;
+    pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+    pp.BackBufferCount = 1;
+    pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+    pp.hDeviceWindow = (HWND)hwnd;
+    pp.Windowed = TRUE;
+    pp.EnableAutoDepthStencil = TRUE;
+    pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+    pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+    const HRESULT hr = g.d3d->CreateDevice(0, D3DDEVTYPE_HAL, (HWND)hwnd,
+                                           D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &g.dev);
+    if (FAILED(hr)) return fail("CreateDevice failed", hr);
+    g.w = width;
+    g.h = height;
+    return 1;
+}
+
+extern "C" void scene_d3d9_close(void) {
+    for (auto &t : g.textures) if (t.second.tex) t.second.tex->Release();
+    g.textures.clear();
+    g.decoded.clear();
+    g.vram.clear();
+    g.batches.clear();
+    g.flat_tex.clear();
+    g.lights.clear();
+    g.use.clear();
+    g.room = 0;
+    g.world = SceneWorld{};
+    if (g.dev) g.dev->Release();
+    if (g.d3d) g.d3d->Release();
+    g.dev = nullptr;
+    g.d3d = nullptr;
+}
+
+extern "C" int scene_d3d9_resize(int width, int height) {
+    if (!g.dev) return 0;
+    g.pp.BackBufferWidth = (UINT)width;
+    g.pp.BackBufferHeight = (UINT)height;
+    if (FAILED(g.dev->Reset(&g.pp))) return 0;
+    g.w = width;
+    g.h = height;
+    return 1;
+}
+
+extern "C" void scene_d3d9_counts(SceneD3d9Counts *out) {
+    *out = {(uint32_t)g.world.polys.size(), (uint32_t)g.world.flat.size(), (uint32_t)g.world.memory().size(),
+            (uint32_t)g.use.size(), g.world.camera.valid};
+}
+
+extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *o) {
+    if (!g.dev) return;
+    const SceneFrame &f = *fp;
+    g.update++;
+    if (g.vram.empty()) g.vram.assign(1024 * 512, 0x8001);
+    for (uint32_t b = 0; b < 32; b++)
+        for (uint32_t y = 0; y < 256; y++) {
+            const size_t at = ((b >> 4) * 256 + y) * 1024 + (b & 15) * 64;
+            if (!std::memcmp(&g.vram[at], f.vram + at, 128)) continue;
+            g.changed[b] = g.update;
+            break;
+        }
+    std::memcpy(g.vram.data(), f.vram, 1024 * 512 * 2);
+    SceneWorld &world = g.world;
+    world.update(f);
+    const SceneCamera &c = world.camera;
+    const float s = o->unit_scale / c.k, W = (float)f.display_w, Hh = (float)f.display_h;
+    const float fy[3] = {1, -1, 1};
+    g.display_w = W;
+    g.display_h = Hh;
+
+    /* Polygons batched by material in first-use order. */
+    FrameTextures tex{f, {}};
+    struct MatKey {
+        int blend, cx, cy, cz;
+        void *tex;
+        bool operator<(const MatKey &o) const {
+            return std::tie(blend, cx, cy, cz, tex) < std::tie(o.blend, o.cx, o.cy, o.cz, o.tex);
+        }
+    };
+    std::map<MatKey, size_t> index;
+    g.batches.clear();
+    std::vector<Batch> &batches = g.batches;
+    const bool lit = o->nlights + o->auto_lights != 0;
+    auto subtractive = [](const ScenePrim &p) { return p.semi_trans && ((p.texpage >> 5) & 3) == 2; };
+    auto add = [&](const ScenePoly &q, IDirect3DTexture9 *t, bool level) {
+        const ScenePrim &p = q.prim;
+        MatKey k = {p.semi_trans ? 1 + ((p.texpage >> 5) & 3) : 0, 0, 0, 0, (void *)t};
+        if (level) {
+            /* The level in cells, so that one polygon coming or going leaves
+             * the other meshes as they were. */
+            float m[3] = {};
+            for (uint32_t i = 0; i < p.nverts; i++)
+                for (int j = 0; j < 3; j++) m[j] += q.pos[i][j] * s / (float)p.nverts;
+            k.cx = 1 + (int)std::floor(m[0] / 400.0f);
+            k.cy = (int)std::floor(m[1] / 400.0f);
+            k.cz = (int)std::floor(m[2] / 400.0f);
+        } else {
+            k.cx = 1 << 30;
+        }
+        auto r = index.emplace(k, batches.size());
+        if (r.second) batches.push_back({&p, t, {}, {}});
+        Batch &b = batches[r.first->second];
+        if (level) b.level.push_back({q.key, &q});
+        else b.moving.push_back(&q);
+    };
+    const float eye[3] = {-(c.r[0] * c.t[0] + c.r[3] * c.t[1] + c.r[6] * c.t[2]),
+                          -(c.r[1] * c.t[0] + c.r[4] * c.t[1] + c.r[7] * c.t[2]),
+                          -(c.r[2] * c.t[0] + c.r[5] * c.t[1] + c.r[8] * c.t[2])};
+    std::vector<Light> bright;
+    double far_sum = 0;
+    const float lift = o->auto_light_range > 0 ? o->auto_light_offset : g.room * 0.09f;
+    auto sample = [&](const ScenePoly &q) {
+        const ScenePrim &p = q.prim;
+        if (!o->auto_lights || (q.source & (SCENE_SRC_STATIC | SCENE_SRC_MOVING)) != SCENE_SRC_STATIC || p.semi_trans || p.raw_texture) return;
+        float e1[3], e2[3], n[3];
+        for (int j = 0; j < 3; j++) {
+            e1[j] = q.pos[1][j] - q.pos[0][j];
+            e2[j] = q.pos[2][j] - q.pos[0][j];
+        }
+        n[0] = e1[1] * e2[2] - e1[2] * e2[1];
+        n[1] = e1[2] * e2[0] - e1[0] * e2[2];
+        n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+        const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (len < 1e-3f) return;
+        /* The lit side is the one the camera sees. */
+        float side = 0;
+        for (int j = 0; j < 3; j++) side += n[j] * (eye[j] - q.pos[0][j]);
+        side = (side > 0 ? 1.0f : -1.0f) / len * lift;
+        for (uint32_t k = 0; k < p.nverts; k++) {
+            Light l{};
+            /* Shading multiplies display values; light adds up in linear ones. */
+            for (int j = 0; j < 3; j++) l.rgb[j] = std::pow((float)((p.rgb[k] >> (8 * j)) & 255) / 128.0f, 2.2f);
+            l.lum = std::max(l.rgb[0], std::max(l.rgb[1], l.rgb[2]));
+            for (int j = 0; j < 3; j++) {
+                l.pos[j] = (q.pos[k][j] * s + n[j] * side) * fy[j];
+                l.normal[j] = n[j] * (side < 0 ? -1.0f : 1.0f) / len * fy[j];
+            }
+            float far2 = 0;
+            for (int j = 0; j < 3; j++) far2 += (q.pos[k][j] - eye[j]) * (q.pos[k][j] - eye[j]);
+            far_sum += std::sqrt(far2) * s;
+            bright.push_back(l);
+        }
+    };
+    for (const ScenePoly &q : world.polys) {
+        const ScenePrim &p = q.prim;
+        if (lit && subtractive(p)) continue;          /* a drawn shadow: real ones replace it */
+        IDirect3DTexture9 *t = p.textured ? tex.get(p) : nullptr;
+        bool level = false;
+        if (q.source == SCENE_SRC_STATIC) {
+            auto m = world.memory().find(q.key);
+            if (m != world.memory().end()) {
+                m->second.texture = t;
+                level = m->second.seen >= 4;
+            }
+        }
+        add(q, t, level);
+        /* A remembered polygon has the shading of when it was last whole. */
+        if (&q < world.polys.data() + world.polys.size() - world.restored) sample(q);
+    }
+    for (const ScenePoly &q : world.pieces) sample(q);
+    if (o->remember && c.valid) {
+        /* What the game dropped for distance or for leaving its 4:3 picture. */
+        for (auto &e : world.memory()) {
+            const ScenePoly &q = e.second;
+            if (q.last_seen == world.frame() || q.prim.semi_trans || q.seen < 4 || q.away) continue;
+            if (q.texture || !q.prim.textured) add(q, (IDirect3DTexture9 *)q.texture, true);
+        }
+    }
+    /* Lights the artists baked into the vertex colours: the brightest points
+     * of the level, spread apart, kept where they were found. */
+    if (!bright.empty()) {
+        const float sight = (float)(far_sum / (double)bright.size());
+        g.room = g.room > 0 ? g.room + (sight - g.room) * 0.01f : sight;
+        std::sort(bright.begin(), bright.end(), [](const Light &a, const Light &b) { return a.lum > b.lum; });
+        const float sep = o->auto_light_range > 0 ? o->auto_light_range : g.room * 0.35f;
+        for (Light &l : bright) l.reach = sep;
+        for (const Light &q : bright) {
+            if (q.lum < 0.002f) break;
+            bool near_one = false;
+            for (const Light &e : g.lights) {
+                const float x = e.pos[0] - q.pos[0], y = e.pos[1] - q.pos[1], z = e.pos[2] - q.pos[2];
+                near_one |= x * x + y * y + z * z < sep * sep;
+            }
+            if (near_one || g.lights.size() >= 256) continue;
+            /* Bright for its surroundings: a dim place has its own lights. */
+            float around = 0, n = 0;
+            for (size_t i = 0; i < bright.size(); i += bright.size() / 300 + 1) {
+                const float x = bright[i].pos[0] - q.pos[0], y = bright[i].pos[1] - q.pos[1], z = bright[i].pos[2] - q.pos[2];
+                if (x * x + y * y + z * z > sep * sep * 4) continue;
+                around += bright[i].lum;
+                n++;
+            }
+            if (q.lum * n < around) continue;
+            g.lights.push_back(q);
+            for (float &v : g.lights.back().rgb) v = std::max(v, 0.001f) * 0.2f;
+        }
+    }
+    /* Strengths: the lights together should shine on the level as the painted
+     * shading says. Each is scaled by what its surroundings lack or exceed. */
+    if (!bright.empty() && !g.lights.empty()) {
+        std::vector<std::array<float, 6>> sums(g.lights.size());
+        std::vector<float> share(g.lights.size());
+        const size_t step = bright.size() / 400 + 1;
+        for (size_t i = g.update % step; i < bright.size(); i += step) {
+            const Light &q = bright[i];
+            float shine[3] = {};
+            for (size_t j = 0; j < g.lights.size(); j++) {
+                const Light &l = g.lights[j];
+                float d2 = 0, facing = 0, dv[3];
+                for (int a = 0; a < 3; a++) {
+                    dv[a] = l.pos[a] - (q.pos[a] - q.normal[a] * lift);
+                    d2 += dv[a] * dv[a];
+                    facing += dv[a] * q.normal[a];
+                }
+                share[j] = 0;
+                if (d2 > l.reach * l.reach * 16 || facing <= 0) continue;
+                const float unit2 = l.reach * l.reach / 16;
+                share[j] = unit2 / (d2 + unit2 * 0.1f) * facing / std::sqrt(d2 + 1e-6f);
+                for (int a = 0; a < 3; a++) shine[a] += share[j] * l.rgb[a];
+            }
+            for (size_t j = 0; j < g.lights.size(); j++)
+                for (int a = 0; share[j] > 0 && a < 3; a++) {
+                    sums[j][a] += share[j] * q.rgb[a];
+                    sums[j][3 + a] += share[j] * shine[a];
+                }
+        }
+        for (size_t j = 0; j < g.lights.size(); j++)
+            for (int a = 0; a < 3; a++) {
+                if (sums[j][3 + a] < 1e-7f) continue;
+                const float by = std::sqrt(sums[j][a] / sums[j][3 + a]);
+                float &v = g.lights[j].rgb[a];
+                v = std::min(std::max(v * std::min(std::max(by, 0.6f), 1.6f), 1e-4f), 8.0f);
+            }
+    }
+    g.use = g.lights;
+    std::vector<Light> &use = g.use;
+    auto dist = [&](const Light &l) {
+        float q = 0;
+        for (int j = 0; j < 3; j++) q += (l.pos[j] * fy[j] - eye[j] * s) * (l.pos[j] * fy[j] - eye[j] * s);
+        return q;
+    };
+    std::sort(use.begin(), use.end(), [&](const Light &a, const Light &b) { return dist(a) < dist(b); });
+    if (use.size() > o->auto_lights) use.resize(o->auto_lights);
+    /* Remembered polygons keep their textures alive. */
+    for (auto &m : world.memory())
+        if (m.second.texture) g.keep.insert(m.second.texture);
+    for (auto it = g.textures.begin(); g.update % 60 == 0 && it != g.textures.end();) {
+        if (g.update - it->second.last_use > 600 && !g.keep.count(it->second.tex)) {
+            it->second.tex->Release();
+            it = g.textures.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (g.decoded.size() > 4096) g.decoded.clear();
+    g.keep.clear();
+    g.flat_tex.clear();
+    for (const ScenePrim &p : world.flat) g.flat_tex.push_back(p.textured ? tex.get(p) : nullptr);
+}
+
+extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
+    IDirect3DDevice9 *d = g.dev;
+    if (!d) return 0;
+    g.frame++;
+    SceneWorld &world = g.world;
+    const SceneCamera c = world.between(alpha);
+    const bool lit = o->nlights + o->auto_lights != 0;
+
+    const float s = o->unit_scale / c.k, W = g.display_w, Hh = g.display_h;
+    /* The guest picture is shown 4:3 whatever its pixel count. */
+    const float guest_aspect = 4.0f / 3.0f, aspect = o->aspect > 0 ? o->aspect : guest_aspect;
+    D3DMATRIX proj{}, view{}, ident{};
+    ident._11 = ident._22 = ident._33 = ident._44 = 1;
+    const float zn = o->near_z, zf = o->far_z;
+    proj._11 = 2.0f * c.h * c.sx / W * (guest_aspect / aspect);
+    proj._22 = 2.0f * c.h * c.sy / Hh;
+    proj._33 = zf / (zf - zn);
+    proj._34 = 1.0f;
+    proj._43 = -zn * zf / (zf - zn);
+    /* Projection centre relative to the picture centre, when the game sets one. */
+    if (c.ofx > W * 0.25f) proj._31 = (2.0f * c.ofx / W - 1.0f) * (guest_aspect / aspect);
+    if (c.ofy > Hh * 0.25f) proj._32 = 1.0f - 2.0f * c.ofy / Hh;
+    /* Both spaces flip y, so the rotation stays proper. */
+    const float fy[3] = {1, -1, 1};
+    for (int row = 0; row < 3; row++) {
+        for (int j = 0; j < 3; j++) view.m[j][row] = c.r[row * 3 + j] * fy[row] * fy[j];
+        view.m[3][row] = c.t[row] * fy[row] * s;
+    }
+    view._44 = 1;
+
+    d->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0, 1.0f, 0);
+    d->BeginScene();
+    d->SetTransform(D3DTS_PROJECTION, &proj);
+    d->SetTransform(D3DTS_VIEW, &view);
+    d->SetTransform(D3DTS_WORLD, &ident);
+    d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    d->SetRenderState(D3DRS_ZENABLE, TRUE);
+    d->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+    d->SetRenderState(D3DRS_ALPHAREF, 8);
+    d->SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATEREQUAL);
+    d->SetRenderState(D3DRS_LIGHTING, FALSE);
+    d->SetRenderState(D3DRS_COLORVERTEX, TRUE);
+    d->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+    d->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+
+    std::vector<D3DLIGHT9> lights;
+    auto add_light = [&](const float *pos, const float *rgb, float gain, float range, bool directional, float unit = 100) {
+        D3DLIGHT9 l{};
+        l.Type = directional ? D3DLIGHT_DIRECTIONAL : D3DLIGHT_POINT;
+        l.Diffuse = {rgb[0] * gain, rgb[1] * gain, rgb[2] * gain, 1};
+        l.Specular = l.Diffuse;
+        l.Position = {pos[0], pos[1], pos[2]};
+        l.Direction = l.Position;
+        l.Range = range > 0 ? range : 1000.0f;
+        l.Attenuation2 = 1.0f / (unit * unit);
+        lights.push_back(l);
+    };
+    for (uint32_t i = 0; i < o->nlights; i++)
+        add_light(o->lights[i].pos, o->lights[i].color, 1, o->lights[i].range, o->lights[i].directional != 0);
+    for (const Light &l : g.use) add_light(l.pos, l.rgb, o->auto_light_gain, l.reach * 4, false, l.reach / 4);
+
+    d->SetFVF(kFvf);
+    size_t next_light = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (Batch &b : g.batches) {
+            if ((b.first->semi_trans != 0) != (pass == 1)) continue;
+            /* Direct3D 9 enables eight lights at a time. A ray-traced back end
+             * collects them over the frame, so each draw brings the next eight. */
+            if (next_light < lights.size())
+                for (DWORD i = 0; i < 8; i++) {
+                    const bool on = next_light < lights.size();
+                    if (on) d->SetLight(i, &lights[next_light++]);
+                    d->LightEnable(i, on);
+                }
+            set_stages(b.first->textured != 0, lit);
+            if (b.first->textured) d->SetTexture(0, b.tex);
+            set_blend(*b.first);
+            std::vector<Vtx> vtx;
+            std::vector<uint16_t> tri;
+            uint64_t salt = 0;
+            auto emit = [&](const ScenePoly &q) {
+                const ScenePrim &p = q.prim;
+                const uint16_t base = (uint16_t)vtx.size();
+                for (uint32_t k = 0; k < p.nverts; k++) {
+                    float x[3];
+                    for (int j = 0; j < 3; j++) x[j] = (q.from[k][j] + (q.pos[k][j] - q.from[k][j]) * alpha) * s;
+                    vtx.push_back({x[0], -x[1], x[2], diffuse(p, k, o->vertex_color, lit), (p.u[k] + 0.5f) / 256.0f, (p.v[k] + 0.5f) / 256.0f});
+                }
+                static const uint8_t kIdx[2][3] = {{0, 1, 2}, {1, 3, 2}};
+                for (uint32_t t = 0; t + 2 < p.nverts; t++, salt >>= 1) {
+                    /* Where a triangle starts is free. Remix treats meshes with
+                     * equal indices as one mesh that moved, so a level piece
+                     * spends the choice on telling itself apart. */
+                    for (uint32_t k = 0; k < 3; k++) tri.push_back((uint16_t)(base + kIdx[t][(k + (salt & 1)) % 3]));
+                }
+            };
+            std::sort(b.level.begin(), b.level.end(), [](const Piece &a, const Piece &c) { return a.key < c.key; });
+            for (const Piece &q : b.level) salt = (salt ^ q.key) * 1099511628211ull;
+            salt ^= salt >> 32;
+            for (const Piece &q : b.level)
+                if (vtx.size() < 65000) emit(*q.q);
+            salt = 0;
+            for (const ScenePoly *q : b.moving)
+                if (vtx.size() < 65000) emit(*q);
+            d->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, (UINT)vtx.size(), (UINT)tri.size() / 3, tri.data(), D3DFMT_INDEX16,
+                                      vtx.data(), sizeof(Vtx));
+        }
+    /* Picture-space primitives in the order the game drew them. */
+    if (o->draw_hud) {
+        D3DMATRIX ortho{};
+        ortho._11 = 2.0f / g.w;
+        ortho._22 = -2.0f / g.h;
+        ortho._33 = 1;
+        ortho._41 = -1.0f;
+        ortho._42 = 1.0f;
+        ortho._44 = 1;
+        d->SetTransform(D3DTS_PROJECTION, &ortho);
+        d->SetTransform(D3DTS_VIEW, &ident);
+        d->SetRenderState(D3DRS_ZENABLE, FALSE);
+        d->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
+        const float sy = g.h / Hh, sx = sy * (guest_aspect * Hh / W), x0 = (g.w - W * sx) * 0.5f;
+        for (size_t i = 0; i < world.flat.size(); i++) {
+            const ScenePrim &p = world.flat[i];
+            Vtx q[4] = {};
+            int n = p.nverts;
+            /* Draw offsets place the picture inside its VRAM buffer. */
+            const float ox = (float)(p.off_x - world.origin_x), oy = (float)(p.off_y - world.origin_y);
+            if (p.kind == SCENE_PRIM_RECT) {
+                n = 4;
+                for (int k = 0; k < 4; k++) {
+                    const float dx = (k & 1) ? (float)p.w : 0.0f, dy = (k & 2) ? (float)p.h : 0.0f;
+                    q[k].x = p.x[0] + dx;
+                    q[k].y = p.y[0] + dy;
+                    q[k].u = (p.u[0] + dx) / 256.0f;
+                    q[k].v = (p.v[0] + dy) / 256.0f;
+                    q[k].c = diffuse(p, 0, 1, lit);
+                }
+            } else {
+                for (int k = 0; k < n; k++) {
+                    q[k].x = p.x[k];
+                    q[k].y = p.y[k];
+                    q[k].u = (p.u[k] + 0.5f) / 256.0f;
+                    q[k].v = (p.v[k] + 0.5f) / 256.0f;
+                    q[k].c = diffuse(p, (uint32_t)k, 1, lit);
+                }
+            }
+            /* A bar across the whole picture crosses the wide picture too. */
+            bool bar = !p.textured && p.kind != SCENE_PRIM_LINE;
+            float lo = 1e9f, hi = -1e9f;
+            for (int k = 0; k < n; k++) {
+                lo = std::min(lo, q[k].x + ox);
+                hi = std::max(hi, q[k].x + ox);
+            }
+            bar &= lo <= 1 && hi >= W - 1;
+            for (int k = 0; k < n; k++) {
+                q[k].x = bar ? (q[k].x + ox > W * 0.5f ? (float)g.w : 0.0f) : x0 + (q[k].x + ox) * sx;
+                q[k].y = (q[k].y + oy) * sy;
+            }
+            const float cl = (float)(p.clip_x0 - world.origin_x), ct = (float)(p.clip_y0 - world.origin_y);
+            RECT rc = {(LONG)(x0 + cl * sx), (LONG)(ct * sy), (LONG)(x0 + (float)(p.clip_x1 + 1 - world.origin_x) * sx),
+                       (LONG)((float)(p.clip_y1 + 1 - world.origin_y) * sy)};
+            if (bar) {
+                rc.left = 0;
+                rc.right = g.w;
+            }
+            rc.left = std::max(rc.left, 0L);
+            rc.top = std::max(rc.top, 0L);
+            rc.right = std::min(rc.right, (LONG)g.w);
+            rc.bottom = std::min(rc.bottom, (LONG)g.h);
+            if (rc.left >= rc.right || rc.top >= rc.bottom) continue;
+            d->SetScissorRect(&rc);
+            set_stages(p.textured != 0, lit);
+            if (p.textured) d->SetTexture(0, g.flat_tex[i]);
+            set_blend(p);
+            if (p.kind == SCENE_PRIM_LINE) d->DrawPrimitiveUP(D3DPT_LINELIST, 1, q, sizeof(Vtx));
+            else d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, (UINT)n - 2, q, sizeof(Vtx));
+        }
+    }
+    d->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    d->EndScene();
+    const HRESULT hr = d->Present(nullptr, nullptr, nullptr, nullptr);
+    return SUCCEEDED(hr);
+}
+
+extern "C" int scene_d3d9_read(uint32_t *out, int front) {
+    IDirect3DDevice9 *d = g.dev;
+    if (!d) return 0;
+    IDirect3DSurface9 *src = nullptr, *dst = nullptr;
+    int ok = 0;
+    if (SUCCEEDED(d->CreateOffscreenPlainSurface((UINT)g.w, (UINT)g.h, front ? D3DFMT_A8R8G8B8 : D3DFMT_X8R8G8B8,
+                                                 D3DPOOL_SYSTEMMEM, &dst, nullptr))) {
+        HRESULT hr;
+        if (front) hr = d->GetFrontBufferData(0, dst);
+        else if (SUCCEEDED(hr = d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &src))) hr = d->GetRenderTargetData(src, dst);
+        D3DLOCKED_RECT lr;
+        if (SUCCEEDED(hr) && SUCCEEDED(dst->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+            for (int y = 0; y < g.h; y++) std::memcpy(out + y * g.w, (char *)lr.pBits + y * lr.Pitch, (size_t)g.w * 4);
+            dst->UnlockRect();
+            ok = 1;
+        }
+    }
+    if (src) src->Release();
+    if (dst) dst->Release();
+    return ok;
+}

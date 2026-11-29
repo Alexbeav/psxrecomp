@@ -108,6 +108,16 @@ guest frames.
 last frame. `what` is `prims`, `vertices` or `transforms`; `count` is at most
 4000.
 
+## Recording
+
+Debug builds: `PSX_SCENE_RECORD="<path>,<frames>[,<skip>]"` writes closed frames with
+the video memory they drew from, from the first frame after capture turns on.
+`tools/scene_view` plays such a file through the scene renderer
+(`docs/scene_render.md`). A recording holds game assets: keep it private.
+
+`scene_capture_set_frame_sink` hands each closed frame to other code in the
+runtime as it closes.
+
 ## Measured results
 
 One gameplay frame per testbed, captured headless from a recorded input route,

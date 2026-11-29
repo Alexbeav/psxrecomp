@@ -117,6 +117,12 @@ typedef struct ScenePrim {
     uint16_t clut;
     int16_t  x[SCENE_PRIM_MAX_VERTS], y[SCENE_PRIM_MAX_VERTS];
     uint32_t vertex[SCENE_PRIM_MAX_VERTS];   /* SceneVertex.id or SCENE_NO_VERTEX */
+    uint8_t  u[SCENE_PRIM_MAX_VERTS], v[SCENE_PRIM_MAX_VERTS];   /* texel in the page, textured prims */
+    uint32_t rgb[SCENE_PRIM_MAX_VERTS];      /* packet colour 0x00BBGGRR; flat prims repeat it */
+    uint16_t w, h;                           /* SCENE_PRIM_RECT size */
+    uint32_t tex_window;                     /* GP0(E2) bits in force */
+    int16_t  off_x, off_y;                   /* GP0(E5) draw offset in force */
+    int16_t  clip_x0, clip_y0, clip_x1, clip_y1;   /* GP0(E3/E4) draw area, inclusive */
     uint32_t object_key;       /* of the first linked vertex's transform, or 0 */
 } ScenePrim;
 
@@ -179,6 +185,12 @@ void scene_capture_stats(SceneCaptureStats *out);
 uint32_t scene_capture_frame_prims(const ScenePrim **out);
 uint32_t scene_capture_frame_vertices(const SceneVertex **out);
 uint32_t scene_capture_frame_transforms(const SceneTransform **out);
+
+/* Called once per closed frame, after the readout is valid. NULL removes it. */
+typedef void (*SceneFrameSink)(void);
+void scene_capture_set_frame_sink(SceneFrameSink sink);
+/* Debug builds: PSX_SCENE_RECORD="<path>,<frames>" (scene_record.cpp). */
+void scene_record_arm_from_env(void);
 
 #ifdef __cplusplus
 }

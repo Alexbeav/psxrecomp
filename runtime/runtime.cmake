@@ -497,6 +497,8 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/pgxp_session.cpp
     ${PSXRECOMP_ROOT}/runtime/src/scene_capture.cpp
     ${PSXRECOMP_ROOT}/runtime/src/scene_capture_adapter.cpp
+    ${PSXRECOMP_ROOT}/runtime/src/scene_record.cpp
+    ${PSXRECOMP_ROOT}/runtime/src/scene_live.cpp
     ${PSXRECOMP_ROOT}/runtime/src/nd_intro_ot.c
     ${PSXRECOMP_ROOT}/runtime/src/crc32.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_sha256.c
@@ -548,6 +550,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_pgxp.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_internal_resolution.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_scene_capture.c
+    ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_scene_render.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_bezel.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_ram.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_hd_textures.c
@@ -587,6 +590,12 @@ set(PSXRECOMP_RUNTIME_SOURCES
     # (sljit Tier-2 in-process JIT backend removed 2026-07-15 — was disabled by
     # default since 2026-06-25; gaps fall to the interpreter, gcc/tcc unaffected.)
 )
+# The Direct3D 9 scene renderer (docs/scene_render.md); d3d9.dll loads at run time.
+if(WIN32)
+    list(APPEND PSXRECOMP_RUNTIME_SOURCES
+        ${PSXRECOMP_ROOT}/runtime/src/scene_world.cpp
+        ${PSXRECOMP_ROOT}/runtime/src/scene_d3d9.cpp)
+endif()
 # TCP `disasm` command only (debug_server.c); development-only even when the
 # production TCP listener is opted in.
 if(PSX_DEBUG_TOOLS)
