@@ -66,7 +66,7 @@ public:
     /* Reads one frame. Later calls replace the result of the earlier ones,
      * except the remembered static polygons. */
     void update(const SceneFrame &f);
-    void forget() { memory_.clear(); objects_.clear(); corner_of_.clear(); k_ = 0; }
+    void forget() { memory_.clear(); objects_.clear(); corner_of_.clear(); last_.clear(); k_ = 0; lost_ = 0; levels++; }
 
     SceneCamera camera{};
     SceneCamera previous{};                    /* the frame before; equal to camera after a cut */
@@ -74,6 +74,7 @@ public:
     SceneCamera between(float a) const;
     std::vector<ScenePoly> polys;              /* this frame, submission order */
     std::vector<ScenePoly> pieces;             /* subdivided parts replaced by their remembered polygon */
+    uint32_t levels = 0;                       /* how often a new level began */
     uint32_t restored = 0;                     /* the last polys are remembered ones drawn for their pieces */
     std::vector<ScenePrim> flat;               /* picture-space primitives, submission order */
     std::unordered_map<uint64_t, ScenePoly> &memory() { return memory_; }
@@ -94,6 +95,8 @@ private:
     std::unordered_map<uint64_t, ScenePoly> memory_;
     uint32_t frame_ = 0;
     float k_ = 0;
+    int areas_[2][2] = {{-1, -1}, {-1, -1}};   /* corners of the pictures it draws in turn */
+    uint32_t lost_ = 0;                        /* frames in a row with the level moving */
     std::unordered_map<uint64_t, std::vector<std::array<float, 12>>> last_;   /* polygon identity -> places */
 };
 

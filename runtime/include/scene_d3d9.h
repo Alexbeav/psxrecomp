@@ -41,10 +41,11 @@ void scene_d3d9_counts(SceneD3d9Counts *out);    /* of the last update */
  * camera and everything that moves from the frame before to this one. */
 void scene_d3d9_update(const SceneFrame *f, const SceneD3d9Options *o);
 int  scene_d3d9_present(float alpha, const SceneD3d9Options *o);   /* 0 on device loss */
-/* Copies the back buffer (or the presented picture) as XRGB, top row first. */
 /* Dumps every texture as <dir>/<hash>.bmp as it is created; NULL stops. */
 void scene_d3d9_dump_textures(const char *dir);
-int  scene_d3d9_read(uint32_t *out, int front);
+/* Copies the back buffer (or the presented picture) as XRGB, top row first.
+ * 0 when the picture is not w by h. */
+int  scene_d3d9_read(uint32_t *out, int w, int h, int front);
 
 }
 #endif

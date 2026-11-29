@@ -59,7 +59,7 @@ SceneCamera SceneWorld::locate(const SceneFrame &f, std::map<SceneMatrixKey, Gro
                                std::unordered_map<uint32_t, const Group *> &group_of, SceneMatrixKey &main) {
     static const uint32_t kRest = 4;   /* frames at one place before a mesh counts as resting */
     static const uint32_t kNone = UINT32_MAX;
-    if (objects_.size() >= 4096) forget();
+    if (objects_.size() >= 4096 || lost_ >= 8) forget();
     SceneCamera c{};
     c.k = 1;
     c.sx = c.sy = 1;
@@ -254,6 +254,15 @@ SceneCamera SceneWorld::locate(const SceneFrame &f, std::map<SceneMatrixKey, Gro
             }
         }
     }
+    /* One mesh far larger than all that rests, yet it never does: what rests
+     * here is something that moves with the camera. */
+    uint32_t resting = 0;
+    if (level)
+        for (const Group *g : level->g)
+            if (g->is_static) resting += g->n;
+    const Group *big = order.empty() ? nullptr : order[0];
+    if (big && !big->is_static && big->n >= 100 && big->n > resting * 4) lost_++;
+    else lost_ = 0;
     /* A cut is a turn or a jump no moving camera makes in one frame. */
     previous = frame_ > 1 ? camera : c;
     float turn = 0, jump = 0;
@@ -458,6 +467,7 @@ void SceneWorld::update(const SceneFrame &f) {
     corners_halved = corners_open - (uint32_t)open.size();
 
     std::unordered_map<uint64_t, std::vector<std::array<float, 12>>> now;
+    size_t under = 0;
     for (uint32_t i = 0; i < f.nprims; i++) {
         const ScenePrim &p = f.prims[i];
         if (p.kind != SCENE_PRIM_POLY) { flat.push_back(p); continue; }
@@ -538,7 +548,28 @@ void SceneWorld::update(const SceneFrame &f) {
             m.texture = texture;
             m.seen = seen;
         }
+        if (polys.empty()) under = flat.size();
         polys.push_back(o);
+    }
+    /* What the game paints over its old picture first lies behind the scene,
+     * and what it copies from its own pictures (blur, tint) is not a surface. */
+    if (areas_[0][0] != origin_x || areas_[0][1] != origin_y) {
+        std::memcpy(areas_[1], areas_[0], sizeof areas_[0]);
+        areas_[0][0] = origin_x;
+        areas_[0][1] = origin_y;
+    }
+    auto copied = [&](const ScenePrim &p) {
+        if (!p.textured || ((p.texpage >> 7) & 3) < 2) return false;
+        const int x = (p.texpage & 15) * 64 + p.u[0], y = ((p.texpage >> 4) & 1) * 256 + p.v[0];
+        for (const auto &a : areas_)
+            if (x >= a[0] && x < a[0] + (int)f.display_w && y >= a[1] && y < a[1] + (int)f.display_h) return true;
+        return false;
+    };
+    if (!polys.empty()) {
+        size_t at = 0;
+        flat.erase(std::remove_if(flat.begin(), flat.end(),
+                                  [&](const ScenePrim &p) { return (at++ < under && !p.textured) || copied(p); }),
+                   flat.end());
     }
     last_.swap(now);
     whole();
@@ -550,11 +581,11 @@ void SceneWorld::update(const SceneFrame &f) {
 void SceneWorld::prune(const SceneFrame &f) {
     const SceneCamera &c = camera;
     if (!c.valid) return;
-    static const int kW = 64, kH = 40, kStep = 8;
+    static const int kW = 64, kH = 40, kStep = 4;
     static float depth[kW * kH], front[kW * kH];
     float reach = 0, v[4][3];
     std::fill(depth, depth + kW * kH, 0.0f);
-    const float fx = 0.9f * (float)f.display_w / (c.h * c.sx), fy = 0.9f * (float)f.display_h / (c.h * c.sy);
+    const float fx = 0.95f * (float)f.display_w / (c.h * c.sx), fy = 0.95f * (float)f.display_h / (c.h * c.sy);
     auto project = [&](const ScenePoly &q) {
         for (uint32_t k = 0; k < q.prim.nverts; k++)
             for (int r = 0; r < 3; r++)

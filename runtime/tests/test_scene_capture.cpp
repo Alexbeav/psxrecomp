@@ -233,6 +233,28 @@ static void test_ambiguous_sxy() {
     CHECK(scene_capture_frame_vertices(&v) == 1 && v[0].v[0] == 9 && v[0].ambiguous);
 }
 
+/* Another mesh on the same pixel, projected later, does not take the corner. */
+static void test_shared_pixel_keeps_the_mesh() {
+    fresh();
+    Gte g;
+    project(g, 0, 0, 0, 10, 20);
+    project(g, 100, 0, 0, 30, 20);
+    project(g, 0, 100, 0, 10, 40);
+    Gte far_off;
+    far_off.tr[2] = 9000;
+    project(far_off, 700, 0, 0, 30, 20);
+    const uint32_t pkt[4] = {0x20000000u, sxy(10, 20), sxy(30, 20), sxy(10, 40)};
+    scene_capture_gp0(pkt, 4, 0xFFFFFFFFu);
+    scene_capture_vblank();
+    const SceneVertex *v = nullptr;
+    const ScenePrim *p = nullptr;
+    const uint32_t n = scene_capture_frame_vertices(&v);
+    CHECK(scene_capture_frame_prims(&p) == 1);
+    int kept = 0;
+    for (uint32_t i = 0; i < n; i++) kept += v[i].id == p[0].vertex[1] && v[i].v[0] == 100 && v[i].view[2] == 1000;
+    CHECK(kept == 1);
+}
+
 static void test_off_by_default_and_reset() {
     CHECK(g_scene_capture_on == 0);   /* nothing has enabled it yet */
     scene_capture_set_enabled(0);
@@ -371,6 +393,7 @@ int main() {
     test_link_window_spans_frames_then_expires();
     test_transform_changes_and_object_keys();
     test_ambiguous_sxy();
+    test_shared_pixel_keeps_the_mesh();
     test_adapter();
     test_draw_state_texels_and_sink();
     test_frame_window_from_environment();

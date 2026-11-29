@@ -75,7 +75,7 @@ double now_s() {
 
 void write_bmp(const std::string &path, int w, int h) {
     std::vector<uint32_t> px((size_t)w * (size_t)h);
-    if (!scene_d3d9_read(px.data(), 0)) return;
+    if (!scene_d3d9_read(px.data(), w, h, 0)) return;
     if (FILE *f = std::fopen(path.c_str(), "wb")) {
         BITMAPFILEHEADER fh{};
         BITMAPINFOHEADER bh{};
@@ -347,6 +347,7 @@ void scene_live_test_from_env(void) {
     o.path_traced = o.dll[0] != 0;
     o.light_gain = 3;
     o.baked = 0.3f;
+    if (const char *to = std::getenv("PSX_SCENE_LIVE_TEXTURES")) scene_d3d9_dump_textures(to);
     live().own_window = true;
     scene_live_start(&o);
 }

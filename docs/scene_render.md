@@ -33,7 +33,21 @@ the world-to-view rotation. Its row lengths are the picture scale the game
 folds into it. A mesh may have an origin of its own (a room, a door): a mesh
 that rested at a known place, recognised by its corners, places the eye, and
 the eye places the others. One that stays at its place for four frames is part
-of the level. When nothing known is in sight, a new level begins.
+of the level. When nothing known is in sight, or one mesh far larger than all
+that rests keeps moving, a new level begins.
+
+**Corners on one pixel.** Far corners of different meshes can land on one
+pixel. A polygon takes the candidates that lie closest together, were projected
+close together and share a transform.
+
+**Copies of the picture.** Games draw their last picture over the new one for
+blur or a tint. Those copies, and what is painted over the old picture before
+the scene, are not drawn. An effect made that way, such as Metal Gear Solid's
+green night vision, is lost for now.
+
+**Textures** are the part of a page a polygon uses, 32 to 256 texels wide, so
+that other things loaded into the page do not change them. The name of one for
+Remix is the XXH3 of its pixels, 8 bits each of B, G, R, A.
 
 **Corners without a projection.** Games cut near polygons into smaller ones
 and average the new corners in screen space. A corner in the middle of an edge with known ends is placed
@@ -73,6 +87,16 @@ a hang; set `PSX_STARVATION_TIMEOUT_US=0` for that run.
 in a window of its own in a run that has none. The debug server's `scene_live`
 returns its counters; with `"shot":"<file.bmp>"` it writes the next picture.
 
+`PSX_SCENE_LIVE_TEXTURES="<folder>"` writes every texture of such a run to
+`<name>.bmp`. `tools/scene_view/remix_materials.py` makes a Remix mod from them:
+relief and shine guessed from each texture's light and dark, and smooth rippled
+water for the names listed. Set `rtx.enableReplacementAssets = True`. Both are
+made from the player's own game and are not shared.
+
+Water, Metal Gear Solid (USA) dock: A35D2F347E1FAB40 B9860508E0A01AE2
+BDD5A10FE5DCD1E5 DFF73339FE2FFE49 E7F28E8DD3246DEA BB61BD02C9A65D54
+C7FEA59F3AB7E02B.
+
 ## Measured
 
 Alien Resurrection (Europe, SLES-02913) live, RTX Remix, 1280x720, RTX 3070,
@@ -91,4 +115,4 @@ window, resizing, and the options in the menu.
 - Remix 1.6.1 did not start on NVIDIA driver 610.88 and asks for 616.92; the
   older build tested does.
 - Lines are not path traced.
-- Animated surfaces such as water are not recognised yet.
+- Animated surfaces such as water are not recognised; their names are listed.
