@@ -822,7 +822,7 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
     D3DMATRIX proj{}, view{}, ident{};
     ident._11 = ident._22 = ident._33 = ident._44 = 1;
     const float zn = o->near_z, zf = o->far_z;
-    proj._11 = 2.0f * c.h * c.sx / W * (guest_aspect / aspect);
+    proj._11 = 2.0f * c.h * c.sx / W * (guest_aspect / aspect) / (o->squash > 0 ? o->squash : 1);
     proj._22 = 2.0f * c.h * c.sy / Hh;
     proj._33 = zf / (zf - zn);
     proj._34 = 1.0f;

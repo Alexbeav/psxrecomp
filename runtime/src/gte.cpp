@@ -213,6 +213,7 @@ static void depth_cue_from_ir(GTEState* gte, uint32_t instr) {
 // stay aligned with the visible frame.
 // ---------------------------------------------------------------------------
 static int32_t s_ws_xnum = 1, s_ws_xden = 1;
+static int32_t s_scene_xnum = 1, s_scene_xden = 1;   /* gte_set_scene_squash */
 extern "C" int gpu_ws_present_native_43(void);  /* gpu.c — suppress on 4:3 frames */
 extern "C" void psx_ws_note_gte_project(int nverts);  /* gpu.c — gte_game_mode stamp */
 static int s_gte_replay_sandbox = 0;
@@ -1041,6 +1042,11 @@ extern "C" int gte_rtp_ring_dump_json(char* out, int outsz, int max_count,
     return emitted;
 }
 
+extern "C" void gte_set_scene_squash(int num, int den) {
+    s_scene_xnum = num;
+    s_scene_xden = den;
+}
+
 extern "C" void gte_set_display_aspect(int num, int den) {
     if (num <= 0 || den <= 0) { s_ws_xnum = s_ws_xden = 1; return; }
     // squash = (4/3) / (num/den) = (4*den) / (3*num); identity for 4:3.
@@ -1216,6 +1222,12 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
             if (!s_gte_replay_sandbox) s_ws_sz_far++;
         }
     }
+    const bool scene_squash = s_scene_xnum != s_scene_xden;
+    if (scene_squash) {
+        xterm = xterm * s_scene_xnum / s_scene_xden;
+        x_num *= s_scene_xnum;
+        x_den *= s_scene_xden;
+    }
     dome_probe_note(gte->SZ[3]);   /* locate the dome draw fn (far-vertex tally) */
     if (!s_gte_replay_sandbox) {   /* projection of the latest 3D draw, for post effects (u_proj) */
         s_postfx_projection.publish(gte->H,gte->OFX,gte->OFY);
@@ -1302,6 +1314,7 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
             else if (s_ws_dome_on && s_ws_dome_num != s_ws_dome_den &&
                      !gpu_ws_present_native_43() && gte->SZ[3] >= s_ws_far_threshold)
                 hx = hx * s_ws_dome_num / s_ws_dome_den;
+            if (scene_squash) hx = hx * s_scene_xnum / s_scene_xden;
             PGXPProjection projection = {
                 (float)(gte->OFX / 65536.0 * z + hx),
                 (float)(gte->OFY / 65536.0 * z + (double)gte->MAC2 * h_proj),
@@ -1322,6 +1335,19 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
         sp.sz = gte->SZ[3];
         sp.rt = &gte->RT[0][0];
         sp.tr = gte->TR;
+        int16_t rt[9];
+        int32_t tr[3];
+        if (scene_squash) {
+            /* As if the game had folded it into its own matrix. */
+            for (int i = 0; i < 9; i++) rt[i] = (&gte->RT[0][0])[i];
+            for (int i = 0; i < 3; i++) tr[i] = gte->TR[i];
+            auto squash = [](int64_t v) { return (v * 2 * s_scene_xnum + (v < 0 ? -s_scene_xden : s_scene_xden)) / (2 * s_scene_xden); };
+            for (int i = 0; i < 3; i++) rt[i] = (int16_t)squash(rt[i]);
+            tr[0] = (int32_t)squash(tr[0]);
+            sp.view[0] = (int32_t)squash(sp.view[0]);
+            sp.rt = rt;
+            sp.tr = tr;
+        }
         sp.l = &gte->L[0][0];
         sp.lc = &gte->LC[0][0];
         sp.bk = gte->BK;
