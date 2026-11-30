@@ -14,7 +14,7 @@ default, every game, Windows only.
 | Renderer | Plain: the game's own colours. Path traced: through an RTX Remix runtime the player supplies. |
 | Smooth motion | Draws moments between game frames: the camera and the objects really move, pictures are not blended. Adds one game frame of delay to the picture. |
 | Frame limit | 30 to 360, or unlimited |
-| Fill the window | The 3D scene is as wide as the window; off keeps 4:3 |
+| Fill the window | The 3D scene is as wide as the window, up to 2:1 when the sides are drawn; off keeps 4:3 |
 | Draw the sides | With Fill the window: the game is told its picture is wider, so it draws what lies beside it. Off in netplay. |
 | Clear the depth fog | Takes the fog that hides a short draw distance out of the game's colours. Off in netplay. |
 | Keep the level visible | Draws parts of the level the game showed before and dropped for distance |
