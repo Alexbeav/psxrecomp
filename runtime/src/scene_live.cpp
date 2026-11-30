@@ -100,23 +100,28 @@ void write_bmp(const std::string &path, int w, int h) {
     }
 }
 
-void client_size(int *w, int *h) {
+/* The part of the window the picture covers: never taller than the game's 4:3,
+ * never wider than what the game draws. */
+RECT picture_rect(const SceneLiveOptions &o) {
     Live &L = live();
     RECT r{};
     GetClientRect(L.own_window ? L.child : L.parent, &r);
-    *w = (int)r.right;
-    *h = (int)r.bottom;
+    const int W = (int)r.right, H = (int)r.bottom;
+    const int h = std::min(H, W * 3 / 4);
+    const int w = o.wide ? (o.sides ? std::min(W, h * 2) : W) : h * 4 / 3;
+    return {(W - w) / 2, (H - h) / 2, (W - w) / 2 + w, (H - h) / 2 + h};
 }
 
 void render_thread() {
     Live &L = live();
-    int w = 0, h = 0;
-    client_size(&w, &h);
     SceneLiveOptions o;
     {
         std::lock_guard<std::mutex> g(L.lock);
         o = L.opt;
     }
+    RECT at{};                     /* the child was made in make_window, anywhere */
+    const RECT first = picture_rect(o);
+    int w = (int)(first.right - first.left), h = (int)(first.bottom - first.top);
     char err[160] = "";
     if (!scene_d3d9_open(L.child, std::max(w, 64), std::max(h, 64), o.dll[0] ? o.dll : nullptr, err, sizeof err)) {
         std::lock_guard<std::mutex> g(L.lock);
@@ -153,11 +158,14 @@ void render_thread() {
             }
             if (visible) shot.swap(L.shot);
         }
-        int nw = 0, nh = 0;
-        client_size(&nw, &nh);
-        if (nw >= 64 && nh >= 64 && (nw != w || nh != h)) {
-            if (!L.own_window) SetWindowPos(L.child, nullptr, 0, 0, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-            if (scene_d3d9_resize(nw, nh)) {
+        const RECT pr = picture_rect(o);
+        const int nw = (int)(pr.right - pr.left), nh = (int)(pr.bottom - pr.top);
+        if (nw >= 64 && nh >= 64) {
+            if (!L.own_window && !EqualRect(&pr, &at)) {
+                SetWindowPos(L.child, nullptr, pr.left, pr.top, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                at = pr;
+            }
+            if ((nw != w || nh != h) && scene_d3d9_resize(nw, nh)) {
                 w = nw;
                 h = nh;
             }
