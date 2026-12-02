@@ -50,7 +50,9 @@ darkening and a brightening pass. So Metal Gear Solid's green night vision
 tints the 3D scene and leaves the HUD drawn after it, and a blur at the neutral
 colour changes nothing. A copy that reaches the side of the 4:3 picture reaches
 the side of the window. Two copies over each other are applied in turn; a copy
-moved by a few pixels for a blur is treated as unmoved.
+moved by a few pixels for a blur is treated as unmoved. The GPU blends only the texels whose
+bit 15 is set and draws the rest opaque, so the blend counts in the share of
+such texels in what the copy reads from the VRAM the frame closed with.
 
 **Textures** are the part of a page a polygon uses, 32 to 256 texels wide, so
 that other things loaded into the page do not change them. The name of one for

@@ -82,6 +82,7 @@ struct Device {
     std::vector<Batch> batches;
     std::vector<Light> use;
     std::vector<IDirect3DTexture9 *> flat_tex;
+    std::vector<float> flat_stp;  /* of each copy: share of texels the GPU blends */
     std::unordered_set<void *> keep;
     SceneWorld world;
     std::vector<Light> lights;    /* recovered, world space */
@@ -837,10 +838,12 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
     if (g.decoded.size() > 4096) g.decoded.clear();
     g.keep.clear();
     g.flat_tex.clear();
+    g.flat_stp.clear();
     for (size_t i = 0; i < world.flat.size(); i++) {
         const ScenePrim &p = world.flat[i];
         const bool copy = i < world.flat_copy.size() && world.flat_copy[i];
         g.flat_tex.push_back(p.textured && !copy ? tex.get(p) : nullptr);
+        g.flat_stp.push_back(copy ? scene_copy_stp(p, g.vram.data()) : 1.0f);
     }
 }
 
@@ -1110,7 +1113,7 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
                  * darkening pass and, where k is above 1, a brightening one. */
                 if (p.kind == SCENE_PRIM_LINE) continue;
                 float k[3];
-                scene_copy_tint(p, k);
+                scene_copy_tint(p, k, i < g.flat_stp.size() ? g.flat_stp[i] : 1.0f);
                 set_stages(false, lit);
                 d->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
                 d->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);

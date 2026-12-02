@@ -126,7 +126,12 @@ private:
  * channel: out = picture * k. The copy is the picture modulated by its colour
  * (128 is 1); opaque it replaces the picture, semi-transparent it blends
  * with it in the GPU's mode. A blur, half the old picture over the new at the
- * neutral colour, gives k = 1: the tint stays and the blur is left out. */
-void scene_copy_tint(const ScenePrim &p, float k[3]);
+ * neutral colour, gives k = 1: the tint stays and the blur is left out.
+ * The GPU blends only the texels whose bit 15 is set and draws the others
+ * opaque; stp is the share of such texels in what the copy reads. */
+void scene_copy_tint(const ScenePrim &p, float k[3], float stp = 1.0f);
+/* That share, from the 1024x512 VRAM the frame closed with: a grid over the
+ * texels a copy (15-bit texture) reads. */
+float scene_copy_stp(const ScenePrim &p, const uint16_t *vram);
 
 #endif

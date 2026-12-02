@@ -349,6 +349,49 @@ int main() {
         p.rgb[0] = 0x00000000u;
         scene_copy_tint(p, k);
         CHECK(k[0] == 1 && k[1] == 1 && k[2] == 1);
+
+        /* Only texels with bit 15 set are blended; the rest are drawn opaque.
+         * Added green over a picture none of whose texels has the bit is the
+         * opaque green filter; half of them gives half of each. */
+        p.raw_texture = 0;
+        p.semi_trans = 1;
+        p.texpage = 0x100 | (1 << 5);
+        p.rgb[0] = 0x00008000u;   /* g 0x80 */
+        scene_copy_tint(p, k, 0.0f);
+        CHECK(k[0] == 0 && std::fabs(k[1] - 1) < 1e-4f);
+        scene_copy_tint(p, k, 0.5f);
+        CHECK(std::fabs(k[0] - 0.5f) < 1e-4f && std::fabs(k[1] - 1.5f) < 1e-4f);
+        /* Opaque copies ignore the share. */
+        p.semi_trans = 0;
+        scene_copy_tint(p, k, 1.0f);
+        CHECK(k[0] == 0 && std::fabs(k[1] - 1) < 1e-4f);
+    }
+
+    /* That share, read from VRAM under the copy's texels. */
+    {
+        std::vector<uint16_t> vram(1024 * 512, 0x1234);
+        ScenePrim p{};
+        p.kind = SCENE_PRIM_RECT;
+        p.textured = 1;
+        p.semi_trans = 1;
+        p.texpage = 0x100 | 1;    /* 15-bit, page x 64 */
+        p.w = 64;
+        p.h = 64;
+        CHECK(scene_copy_stp(p, vram.data()) == 0);
+        for (int y = 0; y < 64; y++)
+            for (int x = 64; x < 96; x++) vram[(size_t)y * 1024 + x] |= 0x8000;
+        const float half = scene_copy_stp(p, vram.data());
+        CHECK(half > 0.4f && half < 0.6f);
+        /* 0000 is not drawn at all: it counts for neither. */
+        for (int y = 0; y < 64; y++)
+            for (int x = 96; x < 128; x++) vram[(size_t)y * 1024 + x] = 0;
+        CHECK(scene_copy_stp(p, vram.data()) == 1);
+        /* Elsewhere in VRAM does not count; an all-clear area reads none. */
+        p.texpage = 0x100 | 3;
+        CHECK(scene_copy_stp(p, vram.data()) == 0);
+        /* Not a 15-bit read: the share is unknown, keep the blend. */
+        p.texpage = 0x80 | 1;
+        CHECK(scene_copy_stp(p, vram.data()) == 1);
     }
 
     /* A game that paints what is far black: learnt on the way there, and taken
