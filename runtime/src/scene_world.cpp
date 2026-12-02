@@ -973,9 +973,10 @@ SceneCamera SceneWorld::between(float a) const {
     return c;
 }
 
-void scene_copy_tint(const ScenePrim &p, float k[3], float stp) {
+void scene_copy_tint(const ScenePrim &p, float k[3], float stp, float drawn) {
     const uint32_t n = p.kind == SCENE_PRIM_POLY && p.gouraud ? std::max<uint32_t>(p.nverts, 1) : 1;
     stp = p.semi_trans ? std::min(std::max(stp, 0.0f), 1.0f) : 0.0f;
+    drawn = p.textured ? std::min(std::max(drawn, 0.0f), 1.0f) : 1.0f;
     for (int j = 0; j < 3; j++) {
         float c = 0;
         for (uint32_t i = 0; i < n; i++) c += (float)((p.rgb[i] >> (8 * j)) & 255) / 128.0f / (float)n;
@@ -987,11 +988,12 @@ void scene_copy_tint(const ScenePrim &p, float k[3], float stp) {
         case 2: blended = std::max(1 - c, 0.0f); break;
         default: blended = 1 + 0.25f * c; break;
         }
-        k[j] = stp * blended + (1 - stp) * c;
+        k[j] = drawn * (stp * blended + (1 - stp) * c) + (1 - drawn);
     }
 }
 
-float scene_copy_stp(const ScenePrim &p, const uint16_t *vram) {
+float scene_copy_stp(const ScenePrim &p, const uint16_t *vram, float *drawn) {
+    if (drawn) *drawn = 1.0f;
     if (!vram || !p.textured || ((p.texpage >> 7) & 3) != 2) return 1.0f;
     int u0 = 255, u1 = 0, v0 = 255, v1 = 0;
     if (p.kind == SCENE_PRIM_RECT) {
@@ -1009,14 +1011,20 @@ float scene_copy_stp(const ScenePrim &p, const uint16_t *vram) {
     }
     if (u1 < u0 || v1 < v0) return 1.0f;
     const int bx = (p.texpage & 15) * 64, by = ((p.texpage >> 4) & 1) * 256;
+    /* GP0(E2): (texel & ~(mask * 8)) | ((offset & mask) * 8). */
+    const int mx = (int)(p.tex_window & 31) * 8, my = (int)((p.tex_window >> 5) & 31) * 8;
+    const int ox = (int)((p.tex_window >> 10) & 31) * 8, oy = (int)((p.tex_window >> 15) & 31) * 8;
     uint32_t set = 0, all = 0;
     for (int i = 0; i < 16; i++)
         for (int j = 0; j < 16; j++) {
-            const int u = u0 + (u1 - u0) * i / 15, v = v0 + (v1 - v0) * j / 15;
+            int u = u0 + (u1 - u0) * i / 15, v = v0 + (v1 - v0) * j / 15;
+            u = (u & ~mx) | (ox & mx);
+            v = (v & ~my) | (oy & my);
             const uint16_t t = vram[(size_t)((by + v) & 511) * 1024 + (size_t)((bx + u) & 1023)];
             if (!t) continue;   /* 0000 is transparent: not drawn at all */
             all++;
             set += t >> 15;
         }
+    if (drawn) *drawn = (float)all / 256.0f;
     return all ? (float)set / (float)all : 1.0f;
 }

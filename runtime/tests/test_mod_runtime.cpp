@@ -2526,7 +2526,8 @@ int main(int argc, char** argv) {
               "full launch repairs corrupted digest with authoritative source hash");
         }
         // Catalog changes cannot certify stale in-memory parsed manifests.
-        write_text(manifest_path, manifest + "\n# external catalog mutation\n");
+        // scan() moved the manifest to installed/: change the one that was loaded.
+        write_text(cached_root / "installed/cache.test/1.0.0/manifest.toml", manifest + "\n# external catalog mutation\n");
         check(!PSXRecompV4::mod_runtime_prepare_for_launcher(disc, &error) &&
               error.find("reopen the launcher") != std::string::npos,
               "changed manifest requires rescan instead of resealing stale package");

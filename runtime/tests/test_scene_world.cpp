@@ -382,10 +382,33 @@ int main() {
             for (int x = 64; x < 96; x++) vram[(size_t)y * 1024 + x] |= 0x8000;
         const float half = scene_copy_stp(p, vram.data());
         CHECK(half > 0.4f && half < 0.6f);
-        /* 0000 is not drawn at all: it counts for neither. */
+        /* 0000 is not drawn at all: it counts for neither, and leaves the
+         * picture under it as it was. */
         for (int y = 0; y < 64; y++)
             for (int x = 96; x < 128; x++) vram[(size_t)y * 1024 + x] = 0;
-        CHECK(scene_copy_stp(p, vram.data()) == 1);
+        float drawn = 0;
+        CHECK(scene_copy_stp(p, vram.data(), &drawn) == 1);
+        CHECK(drawn > 0.4f && drawn < 0.6f);
+        for (int y = 0; y < 64; y++)
+            for (int x = 64; x < 96; x++) vram[(size_t)y * 1024 + x] = 0;
+        const float none = scene_copy_stp(p, vram.data(), &drawn);
+        CHECK(drawn == 0);
+        {
+            float k[3];
+            ScenePrim q = p;
+            q.semi_trans = 0;
+            q.rgb[0] = 0x00008000u;
+            scene_copy_tint(q, k, none, drawn);
+            CHECK(k[0] == 1 && k[1] == 1 && k[2] == 1);
+        }
+        /* The texture window moves what is read: mask the top bit of u and
+         * force it from the offset, so the clear half is read twice. */
+        for (int y = 0; y < 64; y++)
+            for (int x = 64; x < 128; x++) vram[(size_t)y * 1024 + x] = (uint16_t)(x < 96 ? 0x9234 : 0x1234);
+        CHECK(scene_copy_stp(p, vram.data()) > 0.4f);
+        p.tex_window = 4u | (4u << 10);   /* mask x 32, offset x 32 */
+        CHECK(scene_copy_stp(p, vram.data()) == 0);
+        p.tex_window = 0;
         /* Elsewhere in VRAM does not count; an all-clear area reads none. */
         p.texpage = 0x100 | 3;
         CHECK(scene_copy_stp(p, vram.data()) == 0);

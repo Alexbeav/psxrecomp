@@ -93,9 +93,10 @@ public:
     std::unordered_map<uint64_t, ScenePoly> &memory() { return memory_; }
     uint32_t frame() const { return frame_; }
     uint32_t corners_open = 0, corners_halved = 0;   /* without a projection; of those, placed as middles of edges */
-    /* Of the rest: placed on their patch's plane, or only at the mean depth of
-     * their polygon's known corners (a guess, and near: closer than four times
-     * the projection distance), where slivers come from. */
+    /* Of the rest: placed on their patch's plane, or guessed (at a depth fitted
+     * to a patch that is not flat, or at the mean depth of their polygon's known
+     * corners; near: closer than four times the projection distance), where
+     * slivers come from. */
     uint32_t corners_plane = 0, corners_guessed = 0, corners_guessed_near = 0;
     int origin_x = 0, origin_y = 0;            /* the picture's corner in VRAM */
 
@@ -128,10 +129,13 @@ private:
  * with it in the GPU's mode. A blur, half the old picture over the new at the
  * neutral colour, gives k = 1: the tint stays and the blur is left out.
  * The GPU blends only the texels whose bit 15 is set and draws the others
- * opaque; stp is the share of such texels in what the copy reads. */
-void scene_copy_tint(const ScenePrim &p, float k[3], float stp = 1.0f);
-/* That share, from the 1024x512 VRAM the frame closed with: a grid over the
- * texels a copy (15-bit texture) reads. */
-float scene_copy_stp(const ScenePrim &p, const uint16_t *vram);
+ * opaque; stp is the share of such texels among those drawn. Texels of 0000
+ * are not drawn at all and leave the picture as it was; drawn is the share of
+ * the others. */
+void scene_copy_tint(const ScenePrim &p, float k[3], float stp = 1.0f, float drawn = 1.0f);
+/* Those shares, from the 1024x512 VRAM the frame closed with: a grid over the
+ * texels a copy (15-bit texture) reads, through its texture window. Returns
+ * stp; *drawn, when given, gets the drawn share. */
+float scene_copy_stp(const ScenePrim &p, const uint16_t *vram, float *drawn = nullptr);
 
 #endif
