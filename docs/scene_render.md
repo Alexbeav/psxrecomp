@@ -43,9 +43,14 @@ pixel. A polygon takes the candidates that lie closest together, were projected
 close together and share a transform.
 
 **Copies of the picture.** Games draw their last picture over the new one for
-blur or a tint. Those copies, and what is painted over the old picture before
-the scene, are not drawn. An effect made that way, such as Metal Gear Solid's
-green night vision, is lost for now.
+blur or a tint. What is painted over the old picture before the scene is not
+drawn. A copy is drawn as what it does to the picture under it, in the game's
+order: the picture times its colour (128 is 1) in the GPU's blend mode, by a
+darkening and a brightening pass. So Metal Gear Solid's green night vision
+tints the 3D scene and leaves the HUD drawn after it, and a blur at the neutral
+colour changes nothing. A copy that reaches the side of the 4:3 picture reaches
+the side of the window. Two copies over each other are applied in turn; a copy
+moved by a few pixels for a blur is treated as unmoved.
 
 **Textures** are the part of a page a polygon uses, 32 to 256 texels wide, so
 that other things loaded into the page do not change them. The name of one for
@@ -85,7 +90,15 @@ nearest first. What is in view decides the lights that reach it; the others drif
 to the mean of those, so an alarm or a blackout reaches the whole room. Remix
 stops updating a light that does not move: `rtx.conf` needs
 `rtx.numFramesToKeepLights = 1000000` and `rtx.suppressLightKeeping = True`, or
-lights keep their first colour. How much of the painted shading stays on the
+lights keep their first colour. A light sits as high above its surface as the
+painted spot it was found at is wide: a point light h above a wall lights it
+half as much at 0.766 h, so h is the distance at which the painted brightness
+around the spot halves on the same surface, divided by 0.766, between the
+lift (9% of the view distance) and half the light spacing. Closer, a light
+makes a small spot far brighter than the game painted, which showed as a hot
+spot on Alien Resurrection's closed door and as white blobs in Metal Gear
+Solid. However dim the place around it, no light is stronger than makes the
+spot right below it as bright as it is painted (`scene_lights.h`). How much of the painted shading stays on the
 surfaces as well is set by an exponent. Remix weakens vertex colours by default;
 `rtx.conf` turns that off (`vertexColorStrength`, `vertexColorIsBakedLighting`).
 

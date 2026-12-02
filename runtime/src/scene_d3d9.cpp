@@ -1,6 +1,7 @@
 /* Direct3D 9 fixed-function scene renderer. Contract: include/scene_d3d9.h. */
 
 #include "scene_d3d9.h"
+#include "scene_lights.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -27,7 +28,10 @@ namespace {
 struct Vtx { float x, y, z, nx, ny, nz; DWORD c; float u, v; };
 constexpr DWORD kFvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX1;
 
-struct Light { float lum, rgb[3], pos[3], normal[3], reach = 0; };
+/* at: the painted place it was found at, lifted off its surface like every
+ * sample; pos: where it shines from, h above that surface; own: the painted
+ * shading at its place, which its spot may not outshine. */
+struct Light { float lum, rgb[3], pos[3], normal[3], reach = 0, at[3] = {}, own[3] = {}, h = 0; };
 
 /* x, y and size of the part of a page a polygon samples: what else lies on the
  * page comes and goes without changing the texture. */
@@ -454,7 +458,9 @@ extern "C" int scene_d3d9_resize(int width, int height) {
 
 extern "C" void scene_d3d9_counts(SceneD3d9Counts *out) {
     *out = {(uint32_t)g.world.polys.size(), (uint32_t)g.world.flat.size(), (uint32_t)g.world.memory().size(),
-            (uint32_t)g.use.size(), g.world.camera.valid, 0, g.world.left(1e9f)};
+            (uint32_t)g.use.size(), g.world.camera.valid, 0, g.world.left(1e9f),
+            g.world.corners_open, g.world.corners_halved, g.world.corners_plane, g.world.corners_guessed,
+            g.world.corners_guessed_near};
     for (float z = 64; z < 60000 && !out->dark_from; z *= 1.1f)
         if (g.world.left(z) < 0.7f) out->dark_from = z;
 }
@@ -633,7 +639,7 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
             if (q.lum < 0.002f) break;
             bool near_one = false;
             for (const Light &e : g.lights) {
-                const float x = e.pos[0] - q.pos[0], y = e.pos[1] - q.pos[1], z = e.pos[2] - q.pos[2];
+                const float x = e.at[0] - q.pos[0], y = e.at[1] - q.pos[1], z = e.at[2] - q.pos[2];
                 near_one |= x * x + y * y + z * z < sep * sep;
             }
             if (near_one || g.lights.size() >= 256) continue;
@@ -646,8 +652,17 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
                 n++;
             }
             if (q.lum * n < around) continue;
-            g.lights.push_back(q);
-            for (float &v : g.lights.back().rgb) v = std::max(v, 0.001f) * 0.2f;
+            /* As high above its surface as the painted spot is wide: closer, a
+             * light makes a small spot much brighter than the game painted. */
+            Light l = q;
+            l.h = scene_light_height(scene_light_half_radius(q, bright.data(), bright.size(), sep * 2), lift, sep * 0.5f);
+            for (int j = 0; j < 3; j++) {
+                l.at[j] = q.pos[j];
+                l.own[j] = q.rgb[j];
+                l.pos[j] = q.pos[j] + q.normal[j] * (l.h - lift);
+                l.rgb[j] = std::max(q.rgb[j], 0.001f) * 0.2f;
+            }
+            g.lights.push_back(l);
         }
     }
     /* Strengths: the lights together should shine on the level as the painted
@@ -669,8 +684,7 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
                 }
                 share[j] = 0;
                 if (d2 > l.reach * l.reach * 16 || facing <= 0) continue;
-                const float unit2 = l.reach * l.reach / 16;
-                share[j] = unit2 / (d2 + unit2 * 0.1f) * facing / std::sqrt(d2 + 1e-6f);
+                share[j] = scene_light_share(l.reach * l.reach / 16, d2, facing / std::sqrt(d2 + 1e-6f));
                 for (int a = 0; a < 3; a++) shine[a] += share[j] * l.rgb[a];
             }
             for (size_t j = 0; j < g.lights.size(); j++) weight[j] += share[j];
@@ -698,6 +712,13 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
                 }
         }
     }
+    /* However dark around it, no light outshines the painted spot it was
+     * found at. In a dim place the fit pushes a light to its limit, which made
+     * it a white blob on its wall. */
+    for (Light &l : g.lights)
+        if (l.h > 0)
+            for (int a = 0; a < 3; a++)
+                l.rgb[a] = std::max(std::min(l.rgb[a], scene_light_cap(l.own[a], l.reach * l.reach / 16, l.h)), 1e-4f);
     g.use = g.lights;
     std::vector<Light> &use = g.use;
     auto dist = [&](const Light &l) {
@@ -816,7 +837,11 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
     if (g.decoded.size() > 4096) g.decoded.clear();
     g.keep.clear();
     g.flat_tex.clear();
-    for (const ScenePrim &p : world.flat) g.flat_tex.push_back(p.textured ? tex.get(p) : nullptr);
+    for (size_t i = 0; i < world.flat.size(); i++) {
+        const ScenePrim &p = world.flat[i];
+        const bool copy = i < world.flat_copy.size() && world.flat_copy[i];
+        g.flat_tex.push_back(p.textured && !copy ? tex.get(p) : nullptr);
+    }
 }
 
 extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
@@ -1050,8 +1075,10 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
                     q[k].c = diffuse(p, (uint32_t)k, 1, lit);
                 }
             }
-            /* A bar across the whole picture crosses the wide picture too. */
-            bool bar = !p.textured && p.kind != SCENE_PRIM_LINE;
+            /* A bar across the whole picture crosses the wide picture too, and
+             * so does a copy of the whole picture. */
+            const bool copy = i < world.flat_copy.size() && world.flat_copy[i];
+            bool bar = (!p.textured || copy) && p.kind != SCENE_PRIM_LINE;
             float lo = 1e9f, hi = -1e9f;
             for (int k = 0; k < n; k++) {
                 lo = std::min(lo, q[k].x + ox);
@@ -1059,15 +1086,17 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
             }
             bar &= lo <= 1 && hi >= W - 1;
             for (int k = 0; k < n; k++) {
-                q[k].x = bar ? (q[k].x + ox > W * 0.5f ? (float)g.w : 0.0f) : x0 + (q[k].x + ox) * sx;
+                const float px = q[k].x + ox;
+                /* A copy laid in strips: the edges of the picture are the edges of the window. */
+                q[k].x = bar ? (px > W * 0.5f ? (float)g.w : 0.0f) : copy && px <= 1 ? 0.0f : copy && px >= W - 1 ? (float)g.w : x0 + px * sx;
                 q[k].y = (q[k].y + oy) * sy;
             }
             const float cl = (float)(p.clip_x0 - world.origin_x), ct = (float)(p.clip_y0 - world.origin_y);
             RECT rc = {(LONG)(x0 + cl * sx), (LONG)(ct * sy), (LONG)(x0 + (float)(p.clip_x1 + 1 - world.origin_x) * sx),
                        (LONG)((float)(p.clip_y1 + 1 - world.origin_y) * sy)};
-            if (bar) {
-                rc.left = 0;
-                rc.right = g.w;
+            if (bar || copy) {
+                if (bar || lo <= 1) rc.left = 0;
+                if (bar || hi >= W - 1) rc.right = g.w;
             }
             rc.left = std::max(rc.left, 0L);
             rc.top = std::max(rc.top, 0L);
@@ -1075,6 +1104,34 @@ extern "C" int scene_d3d9_present(float alpha, const SceneD3d9Options *o) {
             rc.bottom = std::min(rc.bottom, (LONG)g.h);
             if (rc.left >= rc.right || rc.top >= rc.bottom) continue;
             d->SetScissorRect(&rc);
+            if (copy) {
+                /* A copy of the picture over itself (Metal Gear Solid's night
+                 * vision, a fade through a colour): the picture times k, as a
+                 * darkening pass and, where k is above 1, a brightening one. */
+                if (p.kind == SCENE_PRIM_LINE) continue;
+                float k[3];
+                scene_copy_tint(p, k);
+                set_stages(false, lit);
+                d->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+                d->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+                d->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+                d->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+                for (int pass = 0; pass < 2; pass++) {
+                    float most = 0;
+                    DWORD rgb = 0xFF000000u;
+                    for (int j = 0; j < 3; j++) {
+                        const float v = pass == 0 ? std::min(k[j], 1.0f) : std::min(std::max(k[j] - 1, 0.0f), 1.0f);
+                        most = std::max(most, v);
+                        rgb |= (DWORD)std::lround(v * 255) << (16 - 8 * j);
+                    }
+                    if (pass == 0 ? std::min(k[0], std::min(k[1], k[2])) >= 0.999f : most <= 0.001f) continue;
+                    d->SetRenderState(D3DRS_SRCBLEND, pass == 0 ? D3DBLEND_ZERO : D3DBLEND_DESTCOLOR);
+                    d->SetRenderState(D3DRS_DESTBLEND, pass == 0 ? D3DBLEND_SRCCOLOR : D3DBLEND_ONE);
+                    for (Vtx &e : q) e.c = rgb;
+                    d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, (UINT)n - 2, q, sizeof(Vtx));
+                }
+                continue;
+            }
             set_stages(p.textured != 0, lit);
             if (p.textured) d->SetTexture(0, g.flat_tex[i]);
             set_blend(p);

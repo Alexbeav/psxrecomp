@@ -300,6 +300,7 @@ void SceneWorld::update(const SceneFrame &f) {
     frame_++;
     polys.clear();
     flat.clear();
+    flat_copy.clear();
     pieces.clear();
     restored = 0;
 
@@ -489,6 +490,7 @@ void SceneWorld::update(const SceneFrame &f) {
         open.swap(still);
     }
     corners_halved = corners_open - (uint32_t)open.size();
+    corners_plane = corners_guessed = corners_guessed_near = 0;
 
     std::unordered_map<uint64_t, std::vector<std::array<float, 12>>> now;
     size_t under = 0;
@@ -523,9 +525,18 @@ void SceneWorld::update(const SceneFrame &f) {
                 o.source |= SCENE_SRC_ESTIMATED | (q[k].is_static ? SCENE_SRC_STATIC : SCENE_SRC_MOVING);
             } else if (!q[k].known) {
                 double w = mean;
+                bool fitted = false;
                 if (ft != fits.end() && ft->second.ok) {
                     const double v = ft->second.a[0] * p.x[k] + ft->second.a[1] * p.y[k] + ft->second.a[2];
-                    if (plane ? v > 1e-6 : v > mean * 0.4 && v < mean * 2.5) w = plane ? std::min(v, 4.0 / c.h) : v;
+                    if (plane ? v > 1e-6 : v > mean * 0.4 && v < mean * 2.5) {
+                        w = plane ? std::min(v, 4.0 / c.h) : v;
+                        fitted = true;
+                    }
+                }
+                if (fitted && plane) corners_plane++;
+                else {
+                    corners_guessed++;
+                    if (w * c.h > 0.25) corners_guessed_near++;
                 }
                 unproject(p.x[k], p.y[k], (float)(1.0 / w), q[k].view);
                 to_world(q[k].view, q[k].world);
@@ -620,9 +631,11 @@ void SceneWorld::update(const SceneFrame &f) {
     };
     if (!polys.empty()) {
         size_t at = 0;
-        flat.erase(std::remove_if(flat.begin(), flat.end(),
-                                  [&](const ScenePrim &p) { return (at++ < under && !p.textured) || copied(p); }),
+        flat.erase(std::remove_if(flat.begin(), flat.end(), [&](const ScenePrim &p) { return at++ < under && !p.textured; }),
                    flat.end());
+        for (const ScenePrim &p : flat) flat_copy.push_back(copied(p) ? 1 : 0);
+    } else {
+        flat_copy.assign(flat.size(), 0);
     }
     last_.swap(now);
     whole();
@@ -958,4 +971,23 @@ SceneCamera SceneWorld::between(float a) const {
     c.ofy = previous.ofy + (camera.ofy - previous.ofy) * a;
     for (int r = 0; r < 3; r++) c.t[r] = -(c.r[r * 3] * eye[0] + c.r[r * 3 + 1] * eye[1] + c.r[r * 3 + 2] * eye[2]);
     return c;
+}
+
+void scene_copy_tint(const ScenePrim &p, float k[3]) {
+    const uint32_t n = p.kind == SCENE_PRIM_POLY && p.gouraud ? std::max<uint32_t>(p.nverts, 1) : 1;
+    for (int j = 0; j < 3; j++) {
+        float c = 0;
+        for (uint32_t i = 0; i < n; i++) c += (float)((p.rgb[i] >> (8 * j)) & 255) / 128.0f / (float)n;
+        if (p.raw_texture) c = 1;
+        if (!p.semi_trans) {
+            k[j] = c;
+            continue;
+        }
+        switch ((p.texpage >> 5) & 3) {
+        case 0: k[j] = 0.5f + 0.5f * c; break;
+        case 1: k[j] = 1 + c; break;
+        case 2: k[j] = std::max(1 - c, 0.0f); break;
+        default: k[j] = 1 + 0.25f * c; break;
+        }
+    }
 }

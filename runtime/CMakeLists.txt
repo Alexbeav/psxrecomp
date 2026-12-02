@@ -2051,6 +2051,12 @@ add_executable(sio_nymashock_dualshock_test tests/test_sio_nymashock_dualshock.c
     target_include_directories(scene_world_test PRIVATE include)
     add_test(NAME scene_world_test COMMAND scene_world_test)
 
+    # Recovered lights (scene_lights.h): height from the painted spot's width,
+    # no light outshining the spot it was found at.
+    add_executable(scene_lights_test tests/test_scene_lights.cpp)
+    target_include_directories(scene_lights_test PRIVATE src)
+    add_test(NAME scene_lights_test COMMAND scene_lights_test)
+
     # PGXP value-propagation engine (docs/ENHANCEMENTS.md G1.2/G1.3): shadow
     # load/store/COP2 roundtrips, half-word semantics, validate-on-read
     # (foreign overwrite + DMA-overwrite rejection), MOVE/repack arithmetic,

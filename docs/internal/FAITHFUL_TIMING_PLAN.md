@@ -213,6 +213,15 @@ on a fixed region -> next.
 
 ## 5. Status / Log (update every session)
 
+- **2026-12-02 — scene renderer lights and copies; test rot.** Enhancement
+  work, not the faithful core. Recovered path-traced lights now sit as high
+  above their surface as the painted spot is wide and never outshine it
+  (`scene_lights.h`), the cause of Alien Resurrection's door hot spot and Metal
+  Gear Solid's white blobs. Copies of the picture are drawn as the tint they
+  are instead of dropped, which brings back MGS's night vision. Guessed-corner
+  counters on `scene_live` for the remaining slivers. Linux CTest: 707 of 709;
+  eleven rotted fixtures and a vsync self-heal that misreported its interval
+  fixed; the two left need PowerShell 7. Windows renderer runs pending.
 - **2026-11-07 — local controller mode (PS1B-639).** Ordinary input no longer
   reasserts a startup mode. Local pads start as digital-mode DualShock devices;
   mode commands and a manual Analog button own subsequent changes. Mapping
