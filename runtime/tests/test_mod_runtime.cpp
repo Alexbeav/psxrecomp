@@ -2343,9 +2343,12 @@ int main(int argc, char** argv) {
         write_text(state_path, "format_version = 2\n");
         check(PSXRecompV4::mod_runtime_initialize(independent_root, "READER", 0, {}, &error),
               "declared disc-target fixture loads");
-        const auto constrained_hashes = startup_counter("startup.disc_hash");
+        // Measured, or read from a digest receipt where file identities are
+        // reliable (POSIX); either way the actual disc is checked.
+        auto disc_checks = [] { return startup_counter("startup.disc_hash") + startup_counter("startup.disc_digest_hit"); };
+        const auto constrained_hashes = disc_checks();
         check(!PSXRecompV4::mod_runtime_prepare_for_launcher(iso_path, &error) &&
-              startup_counter("startup.disc_hash") == constrained_hashes + 1,
+              disc_checks() == constrained_hashes + 1,
               "declared disc SHA targets still hash and reject the wrong source");
     }
     {
@@ -2405,7 +2408,9 @@ int main(int argc, char** argv) {
         const bool qualified_stamps = PSXRecompV4::host_file_identity(input_path,input_stamp) &&
             PSXRecompV4::host_file_identity(output_path,output_stamp) &&
             PSXRecompV4::host_file_identity(disc,disc_stamp) &&
-            PSXRecompV4::host_file_identity(manifest_path,manifest_stamp);
+            // scan() migrated the legacy packages/ manifest into installed/.
+            PSXRecompV4::host_file_identity(cached_root / "installed/cache.test/1.0.0/manifest.toml",
+                                            manifest_stamp);
         if (qualified_stamps) {
         const auto reused = startup_counter("startup.plan_reuse");
         const auto hashed = startup_counter("startup.disc_hash");
@@ -2521,7 +2526,8 @@ int main(int argc, char** argv) {
               "full launch repairs corrupted digest with authoritative source hash");
         }
         // Catalog changes cannot certify stale in-memory parsed manifests.
-        write_text(manifest_path, manifest + "\n# external catalog mutation\n");
+        // scan() moved the manifest to installed/: change the one that was loaded.
+        write_text(cached_root / "installed/cache.test/1.0.0/manifest.toml", manifest + "\n# external catalog mutation\n");
         check(!PSXRecompV4::mod_runtime_prepare_for_launcher(disc, &error) &&
               error.find("reopen the launcher") != std::string::npos,
               "changed manifest requires rescan instead of resealing stale package");
@@ -2920,9 +2926,11 @@ id = "override.test"
             "[[feature]]\nid = \"active\"\nname = \"Active\"\ndefault_enabled = true\n");
         check(PSXRecompV4::mod_runtime_initialize(offline_root, "READER", 0, {}, &error),
               "disc-target fixture reloads on the same path");
-        const auto constrained_hashes = startup_counter("startup.disc_hash");
+        // Measured, or read from a digest receipt where file identities are reliable.
+        auto disc_checks = [] { return startup_counter("startup.disc_hash") + startup_counter("startup.disc_digest_hit"); };
+        const auto constrained_hashes = disc_checks();
         check(!PSXRecompV4::mod_runtime_commit(iso_path, &error) &&
-              startup_counter("startup.disc_hash") == constrained_hashes + 1,
+              disc_checks() == constrained_hashes + 1,
               "disc-target launch still hashes and refuses a mismatched disc");
     }
     fs::remove_all(root, ec);

@@ -29,6 +29,8 @@ assert "SDL_LockMutex(" not in RENDERER, (
     "the GL renderer must not hold an application mutex across driver work"
 )
 _swap = function_body(RENDERER, "static void gl_window_swap(void)")
+# The wrapper hands each swap's start to the driver-vsync self-heal.
+_heal = function_body(RENDERER, "static void gl_swap_self_heal(Uint64 t0)")
 assert _swap.count("SDL_GL_SwapWindow(") > 0
 assert RENDERER.count("SDL_GL_SwapWindow(") == _swap.count("SDL_GL_SwapWindow("), (
     "all OpenGL presentation must converge on the owned swap wrapper"
@@ -42,6 +44,7 @@ def check_one_swap(cc):
 #include <stdlib.h>
 #include <stdio.h>
 typedef struct SDL_Window SDL_Window;
+typedef uint64_t Uint64;
 static SDL_Window *s_win;
 static int swaps, telemetry_calls, last_status, swap_ok = 1;
 static int s_swap_timing = 1;
@@ -102,7 +105,8 @@ int main(void) {
                 body = _swap + ('\nSDL_GL_SwapWindow(s_win);\n' if duplicate else '')
                 source = work / ('swap_%d_%d.c' % (sdl3, duplicate))
                 exe = source.with_suffix('.exe')
-                source.write_text(prelude + 'static void gl_window_swap(void) {' + body + '}' + checks,
+                source.write_text(prelude + 'static void gl_swap_self_heal(Uint64 t0) {' + _heal + '}\n' +
+                                  'static void gl_window_swap(void) {' + body + '}' + checks,
                                   encoding='utf-8')
                 if Path(cc).stem.lower().endswith('cl'):
                     command = [cc, '/nologo', '/TC', str(source), '/Fe' + str(exe)]

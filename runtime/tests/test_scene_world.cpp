@@ -275,8 +275,9 @@ int main() {
         CHECK(held.polys[10].source == SCENE_SRC_STATIC && held.polys[0].source != SCENE_SRC_STATIC);
     }
 
-    /* Painted over the old picture before the scene, or copied from a picture
-     * of the game's own: left out. */
+    /* Painted over the old picture before the scene: left out. Copied from a
+     * picture of the game's own: kept in order and marked, it is a tint or a
+     * blur of the picture rather than a surface. */
     {
         SceneWorld w2;
         s.camera(0, 0, 0, 2000);
@@ -296,7 +297,124 @@ int main() {
         flat(true, 0x10E);       /* 15-bit, elsewhere: stays */
         flat(true, 0x000);       /* 4-bit: stays */
         w2.update(s.frame());
-        CHECK(w2.flat.size() == 3);
+        CHECK(w2.flat.size() == 4);
+        CHECK(w2.flat_copy.size() == w2.flat.size());
+        if (w2.flat_copy.size() == 4) {
+            CHECK(!w2.flat_copy[0] && w2.flat_copy[1] && !w2.flat_copy[2] && !w2.flat_copy[3]);
+            CHECK(w2.flat[1].texpage == 0x100);
+        }
+        /* With no scene nothing is a copy: the renderer stands aside then. */
+        SceneWorld w3;
+        Scene menu;
+        menu.prims.push_back(s.prims[0]);
+        menu.prims[0].index = 0;
+        menu.prims[0].textured = 1;
+        menu.prims[0].texpage = 0x100;
+        w3.update(menu.frame());
+        CHECK(w3.flat.size() == 1 && w3.flat_copy.size() == 1 && !w3.flat_copy[0]);
+    }
+
+    /* What a copy of the picture does to the picture under it. */
+    {
+        ScenePrim p{};
+        p.kind = SCENE_PRIM_RECT;
+        p.textured = 1;
+        p.texpage = 0x100;
+        float k[3];
+        /* Opaque, green: the picture through a green filter (night vision). */
+        p.rgb[0] = 0x00208010u;   /* r 0x10, g 0x80, b 0x20 */
+        scene_copy_tint(p, k);
+        CHECK(std::fabs(k[0] - 0.125f) < 1e-4f && std::fabs(k[1] - 1.0f) < 1e-4f && std::fabs(k[2] - 0.25f) < 1e-4f);
+        /* Half over half at the neutral colour, a blur: no change of colour. */
+        p.semi_trans = 1;
+        p.rgb[0] = 0x00808080u;
+        scene_copy_tint(p, k);
+        CHECK(std::fabs(k[0] - 1) < 1e-4f && std::fabs(k[1] - 1) < 1e-4f && std::fabs(k[2] - 1) < 1e-4f);
+        /* Added: brighter; subtracted: darker, never below black. */
+        p.texpage = 0x100 | (1 << 5);
+        scene_copy_tint(p, k);
+        CHECK(std::fabs(k[0] - 2) < 1e-4f);
+        p.texpage = 0x100 | (2 << 5);
+        p.rgb[0] = 0x00FF4000u;
+        scene_copy_tint(p, k);
+        CHECK(std::fabs(k[0] - 1) < 1e-4f && std::fabs(k[1] - 0.5f) < 1e-4f && k[2] == 0);
+        p.texpage = 0x100 | (3 << 5);
+        p.rgb[0] = 0x00808080u;
+        scene_copy_tint(p, k);
+        CHECK(std::fabs(k[0] - 1.25f) < 1e-4f);
+        /* A raw texture is not modulated. */
+        p.texpage = 0x100;
+        p.semi_trans = 0;
+        p.raw_texture = 1;
+        p.rgb[0] = 0x00000000u;
+        scene_copy_tint(p, k);
+        CHECK(k[0] == 1 && k[1] == 1 && k[2] == 1);
+
+        /* Only texels with bit 15 set are blended; the rest are drawn opaque.
+         * Added green over a picture none of whose texels has the bit is the
+         * opaque green filter; half of them gives half of each. */
+        p.raw_texture = 0;
+        p.semi_trans = 1;
+        p.texpage = 0x100 | (1 << 5);
+        p.rgb[0] = 0x00008000u;   /* g 0x80 */
+        scene_copy_tint(p, k, 0.0f);
+        CHECK(k[0] == 0 && std::fabs(k[1] - 1) < 1e-4f);
+        scene_copy_tint(p, k, 0.5f);
+        CHECK(std::fabs(k[0] - 0.5f) < 1e-4f && std::fabs(k[1] - 1.5f) < 1e-4f);
+        /* Opaque copies ignore the share. */
+        p.semi_trans = 0;
+        scene_copy_tint(p, k, 1.0f);
+        CHECK(k[0] == 0 && std::fabs(k[1] - 1) < 1e-4f);
+    }
+
+    /* That share, read from VRAM under the copy's texels. */
+    {
+        std::vector<uint16_t> vram(1024 * 512, 0x1234);
+        ScenePrim p{};
+        p.kind = SCENE_PRIM_RECT;
+        p.textured = 1;
+        p.semi_trans = 1;
+        p.texpage = 0x100 | 1;    /* 15-bit, page x 64 */
+        p.w = 64;
+        p.h = 64;
+        CHECK(scene_copy_stp(p, vram.data()) == 0);
+        for (int y = 0; y < 64; y++)
+            for (int x = 64; x < 96; x++) vram[(size_t)y * 1024 + x] |= 0x8000;
+        const float half = scene_copy_stp(p, vram.data());
+        CHECK(half > 0.4f && half < 0.6f);
+        /* 0000 is not drawn at all: it counts for neither, and leaves the
+         * picture under it as it was. */
+        for (int y = 0; y < 64; y++)
+            for (int x = 96; x < 128; x++) vram[(size_t)y * 1024 + x] = 0;
+        float drawn = 0;
+        CHECK(scene_copy_stp(p, vram.data(), &drawn) == 1);
+        CHECK(drawn > 0.4f && drawn < 0.6f);
+        for (int y = 0; y < 64; y++)
+            for (int x = 64; x < 96; x++) vram[(size_t)y * 1024 + x] = 0;
+        const float none = scene_copy_stp(p, vram.data(), &drawn);
+        CHECK(drawn == 0);
+        {
+            float k[3];
+            ScenePrim q = p;
+            q.semi_trans = 0;
+            q.rgb[0] = 0x00008000u;
+            scene_copy_tint(q, k, none, drawn);
+            CHECK(k[0] == 1 && k[1] == 1 && k[2] == 1);
+        }
+        /* The texture window moves what is read: mask the top bit of u and
+         * force it from the offset, so the clear half is read twice. */
+        for (int y = 0; y < 64; y++)
+            for (int x = 64; x < 128; x++) vram[(size_t)y * 1024 + x] = (uint16_t)(x < 96 ? 0x9234 : 0x1234);
+        CHECK(scene_copy_stp(p, vram.data()) > 0.4f);
+        p.tex_window = 4u | (4u << 10);   /* mask x 32, offset x 32 */
+        CHECK(scene_copy_stp(p, vram.data()) == 0);
+        p.tex_window = 0;
+        /* Elsewhere in VRAM does not count; an all-clear area reads none. */
+        p.texpage = 0x100 | 3;
+        CHECK(scene_copy_stp(p, vram.data()) == 0);
+        /* Not a 15-bit read: the share is unknown, keep the blend. */
+        p.texpage = 0x80 | 1;
+        CHECK(scene_copy_stp(p, vram.data()) == 1);
     }
 
     /* A game that paints what is far black: learnt on the way there, and taken

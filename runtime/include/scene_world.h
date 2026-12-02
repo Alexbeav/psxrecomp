@@ -86,9 +86,18 @@ public:
     uint32_t levels = 0;                       /* how often a new level began */
     uint32_t restored = 0;                     /* the last polys are remembered ones drawn for their pieces */
     std::vector<ScenePrim> flat;               /* picture-space primitives, submission order */
+    /* Parallel to flat: 1 where the primitive copies the game's own picture
+     * back over it (a tint, a blur). Not a surface; scene_copy_tint says what
+     * it does to the picture under it. */
+    std::vector<uint8_t> flat_copy;
     std::unordered_map<uint64_t, ScenePoly> &memory() { return memory_; }
     uint32_t frame() const { return frame_; }
     uint32_t corners_open = 0, corners_halved = 0;   /* without a projection; of those, placed as middles of edges */
+    /* Of the rest: placed on their patch's plane, or guessed (at a depth fitted
+     * to a patch that is not flat, or at the mean depth of their polygon's known
+     * corners; near: closer than four times the projection distance), where
+     * slivers come from. */
+    uint32_t corners_plane = 0, corners_guessed = 0, corners_guessed_near = 0;
     int origin_x = 0, origin_y = 0;            /* the picture's corner in VRAM */
 
 private:
@@ -113,5 +122,20 @@ private:
     uint32_t lost_ = 0;                        /* frames in a row with the level moving */
     std::unordered_map<uint64_t, std::vector<std::array<float, 12>>> last_;   /* polygon identity -> places */
 };
+
+/* What a copy of the picture drawn back over it does to that picture, per
+ * channel: out = picture * k. The copy is the picture modulated by its colour
+ * (128 is 1); opaque it replaces the picture, semi-transparent it blends
+ * with it in the GPU's mode. A blur, half the old picture over the new at the
+ * neutral colour, gives k = 1: the tint stays and the blur is left out.
+ * The GPU blends only the texels whose bit 15 is set and draws the others
+ * opaque; stp is the share of such texels among those drawn. Texels of 0000
+ * are not drawn at all and leave the picture as it was; drawn is the share of
+ * the others. */
+void scene_copy_tint(const ScenePrim &p, float k[3], float stp = 1.0f, float drawn = 1.0f);
+/* Those shares, from the 1024x512 VRAM the frame closed with: a grid over the
+ * texels a copy (15-bit texture) reads, through its texture window. Returns
+ * stp; *drawn, when given, gets the drawn share. */
+float scene_copy_stp(const ScenePrim &p, const uint16_t *vram, float *drawn = nullptr);
 
 #endif

@@ -300,6 +300,7 @@ void SceneWorld::update(const SceneFrame &f) {
     frame_++;
     polys.clear();
     flat.clear();
+    flat_copy.clear();
     pieces.clear();
     restored = 0;
 
@@ -489,6 +490,7 @@ void SceneWorld::update(const SceneFrame &f) {
         open.swap(still);
     }
     corners_halved = corners_open - (uint32_t)open.size();
+    corners_plane = corners_guessed = corners_guessed_near = 0;
 
     std::unordered_map<uint64_t, std::vector<std::array<float, 12>>> now;
     size_t under = 0;
@@ -523,9 +525,18 @@ void SceneWorld::update(const SceneFrame &f) {
                 o.source |= SCENE_SRC_ESTIMATED | (q[k].is_static ? SCENE_SRC_STATIC : SCENE_SRC_MOVING);
             } else if (!q[k].known) {
                 double w = mean;
+                bool fitted = false;
                 if (ft != fits.end() && ft->second.ok) {
                     const double v = ft->second.a[0] * p.x[k] + ft->second.a[1] * p.y[k] + ft->second.a[2];
-                    if (plane ? v > 1e-6 : v > mean * 0.4 && v < mean * 2.5) w = plane ? std::min(v, 4.0 / c.h) : v;
+                    if (plane ? v > 1e-6 : v > mean * 0.4 && v < mean * 2.5) {
+                        w = plane ? std::min(v, 4.0 / c.h) : v;
+                        fitted = true;
+                    }
+                }
+                if (fitted && plane) corners_plane++;
+                else {
+                    corners_guessed++;
+                    if (w * c.h > 0.25) corners_guessed_near++;
                 }
                 unproject(p.x[k], p.y[k], (float)(1.0 / w), q[k].view);
                 to_world(q[k].view, q[k].world);
@@ -620,9 +631,11 @@ void SceneWorld::update(const SceneFrame &f) {
     };
     if (!polys.empty()) {
         size_t at = 0;
-        flat.erase(std::remove_if(flat.begin(), flat.end(),
-                                  [&](const ScenePrim &p) { return (at++ < under && !p.textured) || copied(p); }),
+        flat.erase(std::remove_if(flat.begin(), flat.end(), [&](const ScenePrim &p) { return at++ < under && !p.textured; }),
                    flat.end());
+        for (const ScenePrim &p : flat) flat_copy.push_back(copied(p) ? 1 : 0);
+    } else {
+        flat_copy.assign(flat.size(), 0);
     }
     last_.swap(now);
     whole();
@@ -958,4 +971,60 @@ SceneCamera SceneWorld::between(float a) const {
     c.ofy = previous.ofy + (camera.ofy - previous.ofy) * a;
     for (int r = 0; r < 3; r++) c.t[r] = -(c.r[r * 3] * eye[0] + c.r[r * 3 + 1] * eye[1] + c.r[r * 3 + 2] * eye[2]);
     return c;
+}
+
+void scene_copy_tint(const ScenePrim &p, float k[3], float stp, float drawn) {
+    const uint32_t n = p.kind == SCENE_PRIM_POLY && p.gouraud ? std::max<uint32_t>(p.nverts, 1) : 1;
+    stp = p.semi_trans ? std::min(std::max(stp, 0.0f), 1.0f) : 0.0f;
+    drawn = p.textured ? std::min(std::max(drawn, 0.0f), 1.0f) : 1.0f;
+    for (int j = 0; j < 3; j++) {
+        float c = 0;
+        for (uint32_t i = 0; i < n; i++) c += (float)((p.rgb[i] >> (8 * j)) & 255) / 128.0f / (float)n;
+        if (p.raw_texture) c = 1;
+        float blended;
+        switch ((p.texpage >> 5) & 3) {
+        case 0: blended = 0.5f + 0.5f * c; break;
+        case 1: blended = 1 + c; break;
+        case 2: blended = std::max(1 - c, 0.0f); break;
+        default: blended = 1 + 0.25f * c; break;
+        }
+        k[j] = drawn * (stp * blended + (1 - stp) * c) + (1 - drawn);
+    }
+}
+
+float scene_copy_stp(const ScenePrim &p, const uint16_t *vram, float *drawn) {
+    if (drawn) *drawn = 1.0f;
+    if (!vram || !p.textured || ((p.texpage >> 7) & 3) != 2) return 1.0f;
+    int u0 = 255, u1 = 0, v0 = 255, v1 = 0;
+    if (p.kind == SCENE_PRIM_RECT) {
+        u0 = p.u[0];
+        v0 = p.v[0];
+        u1 = std::min(u0 + (int)p.w - 1, 255);
+        v1 = std::min(v0 + (int)p.h - 1, 255);
+    } else {
+        for (uint32_t i = 0; i < p.nverts; i++) {
+            u0 = std::min(u0, (int)p.u[i]);
+            u1 = std::max(u1, (int)p.u[i]);
+            v0 = std::min(v0, (int)p.v[i]);
+            v1 = std::max(v1, (int)p.v[i]);
+        }
+    }
+    if (u1 < u0 || v1 < v0) return 1.0f;
+    const int bx = (p.texpage & 15) * 64, by = ((p.texpage >> 4) & 1) * 256;
+    /* GP0(E2): (texel & ~(mask * 8)) | ((offset & mask) * 8). */
+    const int mx = (int)(p.tex_window & 31) * 8, my = (int)((p.tex_window >> 5) & 31) * 8;
+    const int ox = (int)((p.tex_window >> 10) & 31) * 8, oy = (int)((p.tex_window >> 15) & 31) * 8;
+    uint32_t set = 0, all = 0;
+    for (int i = 0; i < 16; i++)
+        for (int j = 0; j < 16; j++) {
+            int u = u0 + (u1 - u0) * i / 15, v = v0 + (v1 - v0) * j / 15;
+            u = (u & ~mx) | (ox & mx);
+            v = (v & ~my) | (oy & my);
+            const uint16_t t = vram[(size_t)((by + v) & 511) * 1024 + (size_t)((bx + u) & 1023)];
+            if (!t) continue;   /* 0000 is transparent: not drawn at all */
+            all++;
+            set += t >> 15;
+        }
+    if (drawn) *drawn = (float)all / 256.0f;
+    return all ? (float)set / (float)all : 1.0f;
 }

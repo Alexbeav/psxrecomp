@@ -109,7 +109,7 @@ int main() {
         work = Path(scratch)
         (work / "fixture.c").write_text(fixture, encoding="utf-8")
         (work / "helper.cpp").write_text(program, encoding="utf-8")
-        includes = ["-I" + str(root / "runtime/include"), "-I" + str(root / "runtime/src")]
+        includes = ["-I" + str(root / "runtime/include"), "-I" + str(root / "runtime/src"), "-I" + str(root / "recompiler/include")]
         run([args.cc, "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O0", *includes, "-c", str(work / "fixture.c"), "-o", str(work / "fixture.o")], work)
         run([args.cc, "-std=c11", "-O0", *includes, "-c", str(root / "runtime/src/start_refusal.c"), "-o", str(work / "report.o")], work)
         run([args.cc, "-std=c11", "-O0", *includes, "-c", str(root / "runtime/src/psx_sha256.c"), "-o", str(work / "sha.o")], work)

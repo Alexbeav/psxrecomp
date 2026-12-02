@@ -246,6 +246,11 @@ void render_thread() {
         s.dark_from = counts.dark_from;
         s.dark_left = counts.dark_left;
         s.lights = counts.lights;
+        s.corners_open = counts.corners_open;
+        s.corners_halved = counts.corners_halved;
+        s.corners_plane = counts.corners_plane;
+        s.corners_guessed = counts.corners_guessed;
+        s.corners_guessed_near = counts.corners_guessed_near;
         if (t - window_start >= 1) {
             s.fps = (float)(window_presents / (t - window_start));
             s.update_ms = window_updates ? (float)(update_time * 1000 / window_updates) : 0;

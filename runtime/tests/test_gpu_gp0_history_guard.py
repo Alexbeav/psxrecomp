@@ -608,7 +608,8 @@ def build(cc: str, work: pathlib.Path, name: str, prod: bool) -> pathlib.Path:
         cmd.append("-Wl,-dead_strip")
     else:
         cmd.append("-Wl,--gc-sections")
-    cmd.extend(["-o", str(exe)])
+    # gpu.c's widescreen layout rounds with libm; glibc keeps it apart.
+    cmd.extend(["-o", str(exe), "-lm"])
     subprocess.run(cmd, cwd=work, check=True)
     return exe
 

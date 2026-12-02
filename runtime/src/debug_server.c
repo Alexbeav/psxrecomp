@@ -5606,9 +5606,12 @@ static void handle_scene_live(int id, const char *json)
     scene_live_stats(&s);
     send_fmt("{\"id\":%d,\"ok\":true,\"running\":%d,\"visible\":%d,\"width\":%d,\"height\":%d,"
              "\"updates\":%u,\"presents\":%u,\"polys\":%u,\"flat\":%u,\"remembered\":%u,\"lights\":%u,"
-             "\"dark_from\":%.0f,\"dark_left\":%.2f,\"fps\":%.1f,\"update_ms\":%.2f,\"present_ms\":%.2f,\"error\":\"%s\"}",
+             "\"dark_from\":%.0f,\"dark_left\":%.2f,\"fps\":%.1f,\"update_ms\":%.2f,\"present_ms\":%.2f,"
+             "\"corners_open\":%u,\"corners_halved\":%u,\"corners_plane\":%u,\"corners_guessed\":%u,"
+             "\"corners_guessed_near\":%u,\"error\":\"%s\"}",
              id, s.running, s.visible, s.width, s.height, s.updates, s.presents, s.polys, s.flat,
-             s.remembered, s.lights, s.dark_from, s.dark_left, s.fps, s.update_ms, s.present_ms, s.error);
+             s.remembered, s.lights, s.dark_from, s.dark_left, s.fps, s.update_ms, s.present_ms,
+             s.corners_open, s.corners_halved, s.corners_plane, s.corners_guessed, s.corners_guessed_near, s.error);
 }
 
 /* scene_dump — page through the last closed frame:

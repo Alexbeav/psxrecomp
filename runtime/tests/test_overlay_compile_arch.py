@@ -388,7 +388,8 @@ class RealToolchain(unittest.TestCase):
         return path
 
     def test_runtime_exports_its_own_arch_to_spawned_compiles(self):
-        # autocompile.c + the four loader entry points it calls, nothing else;
+        # autocompile.c, its host span ring, and the four loader entry points it
+        # calls, nothing else;
         # on macOS built universal and run as each slice the Mac can execute.
         probe = self._write('probe.c', '''
 #include "autocompile.h"
@@ -415,6 +416,7 @@ int main(void) {
         flags = [a for name in arches for a in ('-arch', name)]
         self._cc(*flags, '-I' + INCLUDE, probe,
                  os.path.join(ROOT, 'runtime', 'src', 'autocompile.c'),
+                 os.path.join(ROOT, 'runtime', 'src', 'host_span_ring.c'),
                  '-o', exe, '-lpthread')
         runs = [(['arch', '-' + name, exe], name) for name in arches] or [([exe], None)]
         for argv, name in runs:
