@@ -7012,8 +7012,9 @@ int      g_present_vsync_disabled = 0; /* 1 once self-heal tripped */
 void gl_renderer_set_swap_interval(int interval) {
     GL_RT_SYNC("set_swap_interval");
     if (g_present_vsync_disabled) interval = 0;
-    s_swap_interval = interval;
-    s_pt_interval_gen++;   /* the present thread's context applies it */
+    /* The present thread's self-heal writes these too. */
+    __atomic_store_n(&s_swap_interval, interval, __ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&s_pt_interval_gen, 1, __ATOMIC_SEQ_CST);   /* the present thread's context applies it */
     if (s_ctx) {
         if (SDL_GL_SetSwapInterval(interval) != 0 && interval < 0) {
             SDL_GL_SetSwapInterval(1);
@@ -10543,8 +10544,8 @@ static void gl_swap_self_heal(Uint64 t0) {
     if (g_present_slow_count >= 3 && SDL_GL_SetSwapInterval(0) == 0) {
         g_present_vsync_disabled = 1;
         /* The interval it reports, and the present thread's context, follow. */
-        s_swap_interval = 0;
-        s_pt_interval_gen++;
+        __atomic_store_n(&s_swap_interval, 0, __ATOMIC_SEQ_CST);
+        __atomic_fetch_add(&s_pt_interval_gen, 1, __ATOMIC_SEQ_CST);
         fprintf(stderr, "psxrecomp: OpenGL swap blocked repeatedly; disabled driver vsync\n");
     }
 }
@@ -10574,11 +10575,12 @@ static void gl_window_swap(void) {
 
 static void *pt_cb_present(void *user, int slot, void *ready) {
     (void)user;
-    if (s_ptp_interval_gen != s_pt_interval_gen) {
-        s_ptp_interval_gen = s_pt_interval_gen;
+    const int gen = __atomic_load_n(&s_pt_interval_gen, __ATOMIC_SEQ_CST);
+    if (s_ptp_interval_gen != gen) {
+        s_ptp_interval_gen = gen;
         /* A context rebind re-applies the interval; keep a tripped
          * self-heal's vsync off. */
-        const int interval = g_present_vsync_disabled ? 0 : s_swap_interval;
+        const int interval = g_present_vsync_disabled ? 0 : __atomic_load_n(&s_swap_interval, __ATOMIC_SEQ_CST);
         if (SDL_GL_SetSwapInterval(interval) != 0 && interval < 0)
             SDL_GL_SetSwapInterval(1);
     }

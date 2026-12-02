@@ -32,11 +32,11 @@ constexpr float kSceneLightHalfAt = 0.766f;
  *
  * S has float pos[3], normal[3] (unit) and lum. Samples lie off their
  * surface by the same lift as the light's own place, so the plane test
- * compares them directly. */
+ * compares them directly: a sample more than `plane` off it is on another
+ * surface, such as a parallel one nearby. */
 template <class S>
-float scene_light_half_radius(const S &at, const S *samples, size_t n, float limit) {
+float scene_light_half_radius(const S &at, const S *samples, size_t n, float limit, float plane) {
     float half = limit;
-    const float plane = limit * 0.1f;
     for (size_t i = 0; i < n; i++) {
         const S &b = samples[i];
         if (b.lum >= at.lum * 0.5f) continue;

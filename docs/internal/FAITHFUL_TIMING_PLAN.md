@@ -216,9 +216,10 @@ on a fixed region -> next.
 - **2026-12-02 — scene renderer lights and copies; test rot.** Enhancement
   work, not the faithful core. Recovered path-traced lights now sit as high
   above their surface as the painted spot is wide and never outshine it
-  (`scene_lights.h`), the cause of Alien Resurrection's door hot spot and Metal
+  (`scene_lights.h`), the likely cause of Alien Resurrection's door hot spot and Metal
   Gear Solid's white blobs. Copies of the picture are drawn as the tint they
-  are instead of dropped, which brings back MGS's night vision. Guessed-corner
+  are instead of dropped, which should bring back MGS's night vision. None of
+  this is rendered yet; RTX Remix runs on Windows will confirm it. Guessed-corner
   counters on `scene_live` for the remaining slivers. Linux CTest: 707 of 709;
   eleven rotted fixtures and a vsync self-heal that misreported its interval
   fixed; the two left need PowerShell 7. Windows renderer runs pending.

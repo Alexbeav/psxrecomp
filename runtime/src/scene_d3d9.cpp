@@ -656,7 +656,7 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
             /* As high above its surface as the painted spot is wide: closer, a
              * light makes a small spot much brighter than the game painted. */
             Light l = q;
-            l.h = scene_light_height(scene_light_half_radius(q, bright.data(), bright.size(), sep * 2), lift, sep * 0.5f);
+            l.h = scene_light_height(scene_light_half_radius(q, bright.data(), bright.size(), sep * 2, lift * 0.5f), lift, sep * 0.5f);
             for (int j = 0; j < 3; j++) {
                 l.at[j] = q.pos[j];
                 l.own[j] = q.rgb[j];
@@ -719,7 +719,7 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
     for (Light &l : g.lights)
         if (l.h > 0)
             for (int a = 0; a < 3; a++)
-                l.rgb[a] = std::max(std::min(l.rgb[a], scene_light_cap(l.own[a], l.reach * l.reach / 16, l.h)), 1e-4f);
+                l.rgb[a] = std::min(l.rgb[a], scene_light_cap(l.own[a], l.reach * l.reach / 16, l.h));
     g.use = g.lights;
     std::vector<Light> &use = g.use;
     auto dist = [&](const Light &l) {
@@ -806,7 +806,8 @@ extern "C" void scene_d3d9_update(const SceneFrame *fp, const SceneD3d9Options *
             }
             if (d2 > e.reach * e.reach * 16 || facing <= 0) continue;
             const float unit2 = e.reach * e.reach / 16;
-            for (int j = 0; j < 3; j++) shine[j] += e.rgb[j] * unit2 / (d2 + unit2 * 0.1f) * facing / std::sqrt(d2 + 1e-6f);
+            const float s = scene_light_share(unit2, d2, facing / std::sqrt(d2 + 1e-6f));
+            for (int j = 0; j < 3; j++) shine[j] += e.rgb[j] * s;
         }
         const Light *was = nullptr;
         for (const Light &e : g.fill)

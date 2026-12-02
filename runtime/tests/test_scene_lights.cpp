@@ -51,22 +51,23 @@ static void half_radius_of_a_painted_spot() {
     std::vector<Sample> s = wall(40, lift, 200, 40);
     const Sample &at = s[s.size() / 2];
     CHECK(at.pos[0] == 0 && at.pos[1] == 0);
-    const float half = scene_light_half_radius(at, s.data(), s.size(), 400);
+    const float half = scene_light_half_radius(at, s.data(), s.size(), 400, 2.5f);
     /* The grid steps 5: the first sample under half lies just past 40. */
     CHECK(half > 40 && half < 46);
 
     /* A uniformly lit wall never halves: the spot is as wide as the limit. */
     std::vector<Sample> flat = s;
     for (Sample &b : flat) b.lum = 1;
-    CHECK(scene_light_half_radius(at, flat.data(), flat.size(), 300) == 300);
+    CHECK(scene_light_half_radius(at, flat.data(), flat.size(), 300, 2.5f) == 300);
 
     /* Dark samples on another surface (the floor below, a wall at right angles
      * or one behind) do not cut the spot short. */
     std::vector<Sample> more = flat;
     more.push_back({{5, 0, lift}, {1, 0, 0}, 0.0f});      /* other facing */
     more.push_back({{5, 0, lift + 60}, {0, 0, 1}, 0.0f}); /* parallel, off the plane */
+    more.push_back({{5, 0, lift + 4}, {0, 0, 1}, 0.0f});  /* parallel and close */
     more.push_back({{5, 0, lift}, {0, 0, -1}, 0.0f});     /* back side */
-    CHECK(scene_light_half_radius(at, more.data(), more.size(), 300) == 300);
+    CHECK(scene_light_half_radius(at, more.data(), more.size(), 300, 2.5f) == 300);
 }
 
 static void height_reproduces_the_painted_falloff() {

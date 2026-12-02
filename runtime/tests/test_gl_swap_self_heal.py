@@ -40,7 +40,7 @@ def main() -> int:
     if "if (g_present_vsync_disabled) interval = 0;" not in setter:
         failures.append("the swap-interval setter can turn vsync back on after the self-heal")
     rebind = body("static void *pt_cb_present(")
-    if "g_present_vsync_disabled ? 0 : s_swap_interval" not in rebind:
+    if "g_present_vsync_disabled ? 0 : __atomic_load_n(&s_swap_interval" not in rebind:
         failures.append("the present thread re-applies vsync after the self-heal")
     for f in failures:
         print("FAIL:", f)
