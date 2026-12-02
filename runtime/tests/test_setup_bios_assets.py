@@ -264,7 +264,14 @@ class SetupPackageTests(unittest.TestCase):
                      "build/mods/bundled/fixture/1.0.0/manifest.toml",
                      "mods/preloaded/packages/fixture/1.0.0/manifest.toml",
                      "psxrecomp/psxrecomp_cli.py", "recomp-ui/CMakeLists.txt",
-                     "emitters/psxrecomp-game", "emitters/psxrecomp-bios"):
+                     "emitters/psxrecomp-game", "emitters/psxrecomp-bios",
+                     # The codegen hash the emitter build writes beside them.
+                     "emitters/runtime/include/overlay_codegen_hash.h",
+                     # Tracked vendored headers the framework stage requires
+                     # (tools/stage_framework_tree.sh).
+                     "psxrecomp/recompiler/lib/rabbitizer/include/generated/InstrId_enum.h",
+                     "psxrecomp/recompiler/lib/rabbitizer/include/generated/InstrDescriptor_Descriptors_array.h",
+                     "psxrecomp/recompiler/lib/rabbitizer/cplusplus/include/generated/UniqueId_enum_class.hpp"):
             self.write(path, "synthetic fixture\n")
         for name in ("OpenBIOS.toml", "openbios.bin", "OpenBIOS.LICENSE", "SCPH1001.toml"):
             self.write("psxrecomp/bios/" + name, "synthetic BIOS fixture")

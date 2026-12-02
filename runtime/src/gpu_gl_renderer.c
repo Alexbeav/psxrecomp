@@ -10542,6 +10542,9 @@ static void gl_swap_self_heal(Uint64 t0) {
     g_present_slow_count++;
     if (g_present_slow_count >= 3 && SDL_GL_SetSwapInterval(0) == 0) {
         g_present_vsync_disabled = 1;
+        /* The interval it reports, and the present thread's context, follow. */
+        s_swap_interval = 0;
+        s_pt_interval_gen++;
         fprintf(stderr, "psxrecomp: OpenGL swap blocked repeatedly; disabled driver vsync\n");
     }
 }

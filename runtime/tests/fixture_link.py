@@ -106,7 +106,10 @@ def build_and_run(cc, here, src_root, opt, work, modules, test_name, defines=(),
     stub_o = work / ("stubs" + tag + ".o")
 
     test_o = work / ("fixture" + tag + ".o")
-    subprocess.run([cc, "-std=c11", opt, "-Wall", "-Wextra", "-Werror",
+    # Strict C11 hides POSIX on glibc (setenv, clock_gettime) that fixtures and
+    # the sources they include use; Windows spells those otherwise.
+    posix = [] if os.name == "nt" else ["-D_POSIX_C_SOURCE=200809L"]
+    subprocess.run([cc, "-std=c11", opt, "-Wall", "-Wextra", "-Werror", *posix,
                     *fixture_warnings, "-I", include, "-I", str(src_root / "src"), *["-D" + d for d in defines], "-c", str(here / test_name), "-o", str(test_o)],
                    check=True)
     exe = work / ("fixture" + tag + (".exe" if os.name == "nt" else ""))

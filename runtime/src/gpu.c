@@ -5218,8 +5218,8 @@ static int native_wide_projection_x(uint32_t addr, uint32_t word,
     if (!s_native_wide_projection_correction || ws_nw_extra() <= 0 ||
         (raw_x != -1024 && raw_x != 1023) || addr == UINT32_MAX)
         return 0;
-    int32_t px, py;
-    uint16_t z;
+    int32_t px = 0, py = 0;
+    uint16_t z = 0;
     if (!gte_precision_load_word(addr, word, &px, &py, &z) || !z ||
         (py >> 16) != raw_y || px <= -4096 * 65536 ||
         px >= 4096 * 65536 - 1)
@@ -5249,8 +5249,8 @@ static int gpu_triangle_rejected(const int32_t* x, const int32_t* y,
     for (unsigned i = 0; i < 3; ++i) {
         const unsigned index = 1u + stride * (unsigned)vertices[i];
         const uint32_t word = gp0_cmd_buf[index];
-        int32_t px, py, rx, ry;
-        uint16_t z;
+        int32_t px = 0, py = 0, rx, ry;
+        uint16_t z = 0;
         parse_vertex(word, &rx, &ry);
         if (!gte_precision_load_word(gp0_cmd_source_addr + 4u * index,
                                       word, &px, &py, &z) || !z ||
@@ -5474,7 +5474,7 @@ static void prepare_texture_triangle(int i0, int i1, int i2) {
     if (!s_texture_correction_enabled) { s_texcorr.no_correction++; return; }
     if (gp0_cmd_source_addr == 0xFFFFFFFFu) { s_texcorr.no_source++; return; }
     int indices[3] = { i0, i1, i2 };
-    uint16_t z[3];
+    uint16_t z[3] = { 0, 0, 0 };
     float depth[3];
     for (int i = 0; i < 3; i++) {
         uint32_t addr = GPU_RAM_KEY((gp0_cmd_source_addr + (uint32_t)indices[i] * 4u));
