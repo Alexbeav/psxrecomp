@@ -2051,6 +2051,15 @@ add_executable(sio_nymashock_dualshock_test tests/test_sio_nymashock_dualshock.c
     target_include_directories(scene_world_test PRIVATE include)
     add_test(NAME scene_world_test COMMAND scene_world_test)
 
+    # The live scene renderer stops its thread before static teardown when the
+    # game leaves by std::exit (scene_live.h). Windows only: it draws with Direct3D 9.
+    if(WIN32)
+        add_executable(scene_live_exit_test tests/test_scene_live_exit.cpp
+            src/scene_live.cpp src/scene_d3d9.cpp src/scene_world.cpp)
+        target_include_directories(scene_live_exit_test PRIVATE include src)
+        add_test(NAME scene_live_exit_test COMMAND scene_live_exit_test)
+    endif()
+
     # Recovered lights (scene_lights.h): height from the painted spot's width,
     # no light outshining the spot it was found at.
     add_executable(scene_lights_test tests/test_scene_lights.cpp)

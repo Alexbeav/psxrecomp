@@ -96,7 +96,12 @@ struct Device {
     float square = 0;                                 /* of those grids */
     IDirect3DTexture9 *surface = nullptr;
     char dump[512] = "";
-} g;
+};
+
+/* Never destroyed: the live renderer's thread may still be drawing while a game
+ * that leaves by std::exit runs the static destructors (scene_live.cpp), and
+ * waiting for that thread at exit can hang when the d3d9 runtime is stuck. */
+Device &g = *new Device;
 
 /* How much of a semi-transparent texel shows: half, all, all, a quarter. */
 uint32_t semi_alpha(uint32_t mode) { return mode == 0 ? 128 : mode == 3 ? 64 : 255; }
