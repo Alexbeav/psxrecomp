@@ -33,7 +33,8 @@
 /* What scene_live.cpp reads from the rest of the runtime. */
 namespace {
 SceneFrameSink g_sink = nullptr;
-std::vector<uint16_t> g_vram(1024 * 512, 0x8001);
+/* Never destroyed: the producer thread still writes it while std::exit runs. */
+std::vector<uint16_t> &g_vram = *new std::vector<uint16_t>(1024 * 512, 0x8001);
 std::atomic<uint32_t> g_vblank{0};
 }  // namespace
 
@@ -44,9 +45,9 @@ void scene_capture_stats(SceneCaptureStats *out) {
     *out = SceneCaptureStats{};
     out->vblank_close = g_vblank.load();
 }
-uint32_t scene_capture_frame_prims(const ScenePrim **out) { *out = nullptr; return 0; }
-uint32_t scene_capture_frame_vertices(const SceneVertex **out) { *out = nullptr; return 0; }
-uint32_t scene_capture_frame_transforms(const SceneTransform **out) { *out = nullptr; return 0; }
+uint32_t scene_capture_frame_prims(const ScenePrim **out) { static const ScenePrim empty{}; *out = &empty; return 0; }
+uint32_t scene_capture_frame_vertices(const SceneVertex **out) { static const SceneVertex empty{}; *out = &empty; return 0; }
+uint32_t scene_capture_frame_transforms(const SceneTransform **out) { static const SceneTransform empty{}; *out = &empty; return 0; }
 void gpu_get_display_info(GpuDisplayInfo *out) {
     *out = GpuDisplayInfo{};
     out->width = 320;
@@ -94,6 +95,12 @@ int child() {
         scene_live_stats(&s);
         if (s.updates > 20) break;
         Sleep(5);
+    }
+    /* Exit only while the renderer is busy, or the run proves nothing. */
+    if (s.updates <= 20) {
+        std::printf("renderer never got busy: %u updates\n", (unsigned)s.updates);
+        std::fflush(stdout);
+        std::_Exit(3);
     }
     std::exit(0);
 }

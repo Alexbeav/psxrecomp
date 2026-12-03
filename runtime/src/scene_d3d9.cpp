@@ -96,6 +96,7 @@ struct Device {
     float square = 0;                                 /* of those grids */
     IDirect3DTexture9 *surface = nullptr;
     char dump[512] = "";
+    std::vector<uint32_t> px = std::vector<uint32_t>(256 * 256);  /* texture_for's decode buffer */
 };
 
 /* Never destroyed: the live renderer's thread may still be drawing while a game
@@ -151,7 +152,7 @@ IDirect3DTexture9 *make_texture(const uint32_t *px, uint32_t n) {
 
 /* Decodes the part of the page the primitive samples, with its palette. */
 IDirect3DTexture9 *texture_for(const SceneFrame &f, const TexKey &k) {
-    static std::vector<uint32_t> px(256 * 256);
+    std::vector<uint32_t> &px = g.px;
     const uint32_t px0 = (k.page & 15) * 64, py0 = ((k.page >> 4) & 1) * 256;
     const uint32_t depth = (k.page >> 7) & 3;
     const uint32_t semi = k.window >> 31 ? semi_alpha((k.window >> 29) & 3) : 255;

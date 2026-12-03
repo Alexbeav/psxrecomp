@@ -2057,6 +2057,8 @@ add_executable(sio_nymashock_dualshock_test tests/test_sio_nymashock_dualshock.c
         add_executable(scene_live_exit_test tests/test_scene_live_exit.cpp
             src/scene_live.cpp src/scene_d3d9.cpp src/scene_world.cpp)
         target_include_directories(scene_live_exit_test PRIVATE include src)
+        find_package(Threads REQUIRED)
+        target_link_libraries(scene_live_exit_test PRIVATE Threads::Threads user32)
         add_test(NAME scene_live_exit_test COMMAND scene_live_exit_test)
     endif()
 
