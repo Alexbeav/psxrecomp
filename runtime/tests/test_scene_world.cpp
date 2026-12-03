@@ -417,6 +417,16 @@ int main() {
         CHECK(scene_copy_stp(p, vram.data()) == 1);
     }
 
+    /* A depth that is not a number reads as near, never outside the table
+     * (it crashed Alien Resurrection while relighting). */
+    {
+        SceneWorld w;
+        for (float z : {std::nanf(""), INFINITY, -INFINITY, -5.0f, 0.0f, 1e30f}) {
+            const float l = w.left(z);
+            CHECK(l >= 0 && l <= 1);
+        }
+    }
+
     /* A game that paints what is far black: learnt on the way there, and taken
      * back on what is seen from afar later. */
     {
@@ -438,6 +448,10 @@ int main() {
         CHECK(far.left(20000) == 1 && far.polys[0].prim.rgb[0] == 0);
         for (int tz = 14000; tz > 2000; tz -= 100) look(tz);
         CHECK(far.left(3000) > 0.9f && far.left(14000) < 0.1f);
+        /* A depth that is not a number, or below 1, reads as the nearest; an
+         * infinite one as the farthest. */
+        CHECK(far.left(std::nanf("")) == far.left(1) && far.left(-5) == far.left(1) && far.left(-INFINITY) == far.left(1));
+        CHECK(far.left(INFINITY) == far.left(1e30f) && far.left(1e30f) < 0.1f && far.left(1) > 0.9f);
         CHECK(far.polys[0].prim.rgb[0] == 0x808080u);
         look(14000);
         CHECK((far.polys[0].prim.rgb[0] & 255) > 40 && (far.polys[0].prim.rgb[0] & 255) <= 64);
