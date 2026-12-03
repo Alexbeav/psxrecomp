@@ -417,6 +417,16 @@ int main() {
         CHECK(scene_copy_stp(p, vram.data()) == 1);
     }
 
+    /* A depth that is not a number reads as near, never outside the table
+     * (it crashed Alien Resurrection while relighting). */
+    {
+        SceneWorld w;
+        for (float z : {std::nanf(""), INFINITY, -INFINITY, -5.0f, 0.0f, 1e30f}) {
+            const float l = w.left(z);
+            CHECK(l >= 0 && l <= 1);
+        }
+    }
+
     /* A game that paints what is far black: learnt on the way there, and taken
      * back on what is seen from afar later. */
     {

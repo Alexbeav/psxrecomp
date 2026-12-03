@@ -520,6 +520,7 @@ void SceneWorld::update(const SceneFrame &f) {
         if ((p.semi_trans || known < p.nverts) && !drawable(o.prim)) continue;
         o.prim = p;
         if (known) mean /= known;
+        bool placed = true;
         for (uint32_t k = 0; k < p.nverts; k++) {
             if (q[k].halved) {
                 o.source |= SCENE_SRC_ESTIMATED | (q[k].is_static ? SCENE_SRC_STATIC : SCENE_SRC_MOVING);
@@ -533,6 +534,11 @@ void SceneWorld::update(const SceneFrame &f) {
                         fitted = true;
                     }
                 }
+                /* No depth to put it at: the polygon stays flat. */
+                if (!(w > 0) || !std::isfinite(w)) {
+                    placed = false;
+                    break;
+                }
                 if (fitted && plane) corners_plane++;
                 else {
                     corners_guessed++;
@@ -544,7 +550,15 @@ void SceneWorld::update(const SceneFrame &f) {
             } else {
                 o.source |= q[k].is_static ? SCENE_SRC_STATIC : SCENE_SRC_MOVING;
             }
-            for (int j = 0; j < 3; j++) o.pos[k][j] = q[k].world[j];
+            for (int j = 0; j < 3; j++) {
+                o.pos[k][j] = q[k].world[j];
+                placed = placed && std::isfinite(q[k].world[j]);
+            }
+        }
+        if (!placed) {
+            ScenePrim flat_one = p;
+            if (drawable(flat_one)) flat.push_back(flat_one);
+            continue;
         }
         o.last_seen = frame_;
         /* The same polygon a frame ago: same texture corners and the same
@@ -643,10 +657,14 @@ void SceneWorld::update(const SceneFrame &f) {
     undim();
 }
 
-static int step_of(float z) { return std::min(std::max((int)(std::log2(std::max(z, 1.0f)) * 4) - 24, 0), 39); }
+/* Depths below 1, and ones that are not numbers, count as 1: a NaN would
+ * become an index far outside the table. */
+static float depth_at_least_1(float z) { return z >= 1.0f && z <= 3.0e38f ? z : (z > 1.0f ? 3.0e38f : 1.0f); }
+
+static int step_of(float z) { return std::min(std::max((int)(std::log2(depth_at_least_1(z)) * 4) - 24, 0), 39); }
 
 float SceneWorld::left(float z) const {
-    const float at = std::min(std::max(std::log2(std::max(z, 1.0f)) * 4 - 24.5f, 0.0f), 38.999f);
+    const float at = std::min(std::max(std::log2(depth_at_least_1(z)) * 4 - 24.5f, 0.0f), 38.999f);
     const int i = (int)at;
     return dim_[i].left + (dim_[i + 1].left - dim_[i].left) * (at - (float)i);
 }
