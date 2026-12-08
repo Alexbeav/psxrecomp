@@ -6050,15 +6050,15 @@ static void host_collect_diagnostics_or_return(
  *
  *   progress <0..1> <text>    as it goes
  *   progress 1 Already built  and exit 0, when this release was already built
- *                             from the same disc and BIOS (the stamp below)
+ *                             from the same disc(s) (the stamp below)
  *   wrong-input <id> <why>    before a non-zero exit, when a file it was given
  *                             is wrong: "game" for the disc (disc1..discN for
  *                             a set given as repeated --disc), "bios"
  *
  * The reason for a failure is the last line printed (stderr). Exit 0 when
  * build-release/ holds the game; 2 for a bad request, a wrong file or a
- * missing BIOS; otherwise the CLI's exit code (3 = the disc was refused),
- * else 1.
+ * missing BIOS; 5 while another setup of this game is running; otherwise the
+ * CLI's exit code (3 = the disc was refused), else 1.
  *
  * Arguments take either form: --disc <image> or --disc=<image>, the same for
  * --bios. A set is one --disc per disc, in order. --bios is optional: without
@@ -6069,17 +6069,19 @@ static void host_collect_diagnostics_or_return(
  * Without --disc a game built for this release is "Already built"; otherwise
  * the disc is asked for (wrong-input game).
  *
- * Only one --prepare of a project runs at a time: a second one waits on an
- * OS lock (a named mutex on Windows, flock elsewhere; never needs admin
- * rights) and then usually finds the game already built.
+ * Only one --prepare of a project runs at a time. <project>/psxrecomp-
+ * prepare.lock is held by the OS (opened unshared on Windows, flock
+ * elsewhere; never needs admin rights), so a run that was ended leaves
+ * nothing behind that blocks the next; a second run meanwhile exits 5.
  *
  * The built game is <project>/<build dir>/<exe basename> (build-release/
  * Diablo_Recompiled.exe for Diablo); it starts on its own. The stamp
- * <build dir>/psxrecomp-prepare.stamp is removed before a build starts and
- * written last, after the game is in place, so a build cut short never
- * reads as finished. */
+ * <build dir>/prepare-built.txt ("<project VERSION>|<disc>[|<disc>...]",
+ * the shape a launcher manifest names as its done marker) is removed before
+ * a build starts and written last, after the game is in place, so a build
+ * cut short never reads as finished. */
 #if defined(PSX_HAS_SETUP_WIZARD) && !defined(PSX_HAS_GAME_DISPATCH)
-#define PSX_PREPARE_STAMP "psxrecomp-prepare.stamp"
+#define PSX_PREPARE_STAMP "prepare-built.txt"
 
 typedef struct HostPrepareSpan {
     float base;
@@ -6211,66 +6213,39 @@ static int host_prepare_stamp_path(char* out, size_t cap) {
     return g_build_dir[0] && join_path(out, cap, g_build_dir, PSX_PREPARE_STAMP);
 }
 
-/* "<size> <mtime>" of a file, or "" when it cannot be read. */
-static void host_prepare_file_id(const char* path, char* out, size_t cap) {
-    out[0] = '\0';
-#if defined(_WIN32)
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (path && GetFileAttributesExA(path, GetFileExInfoStandard, &fa))
-        snprintf(out, cap, "%llu %llu",
-                 ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow,
-                 ((unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32) |
-                     fa.ftLastWriteTime.dwLowDateTime);
-#else
-    struct stat st;
-    if (path && stat(path, &st) == 0)
-        snprintf(out, cap, "%llu %llu", (unsigned long long)st.st_size,
-                 (unsigned long long)st.st_mtime);
-#endif
-}
-
-/* This release: the version the build was configured with, and the project's
- * VERSION file (a release zip unpacked over an older one replaces it). */
-static void host_prepare_release_id(char* out, size_t cap) {
-    char path[1200], line[200];
-    line[0] = '\0';
-    if (g_project_root[0] && join_path(path, sizeof(path), g_project_root, "VERSION"))
-        read_line_file(path, line, sizeof(line));
-#if defined(PSX_GAME_VERSION)
-    snprintf(out, cap, "release %s %s", PSX_GAME_VERSION, line);
-#else
-    snprintf(out, cap, "release - %s", line);
-#endif
-}
-
-/* The stamp's text: the release line, then one line per disc and the BIOS
- * (path, size, modification time). With discs == NULL only the release. */
-static void host_prepare_stamp_text(char* out, size_t cap, const char* const* discs,
-                                    int disc_count, const char* bios) {
-    char id[100], line[1400];
+/* "<project VERSION>|<disc>[|<disc>...]"; with discs == NULL only
+ * "<project VERSION>|". The VERSION file comes with each release, so a new
+ * release builds again. 0 when neither VERSION nor a configured version is
+ * known. */
+static int host_prepare_stamp_text(char* out, size_t cap, const char* const* discs,
+                                   int disc_count) {
+    char path[1200], version[200];
     size_t o;
     int d;
-    host_prepare_release_id(out, cap);
-    if (!discs)
-        return;
+    version[0] = '\0';
+    if (g_project_root[0] && join_path(path, sizeof(path), g_project_root, "VERSION"))
+        read_line_file(path, version, sizeof(version));
+#if defined(PSX_GAME_VERSION)
+    if (!version[0])
+        snprintf(version, sizeof(version), "%s", PSX_GAME_VERSION);
+#endif
+    if (!version[0])
+        return 0;
+    snprintf(out, cap, "%s|", version);
     o = strlen(out);
-    for (d = 0; d < disc_count; ++d) {
-        host_prepare_file_id(discs[d], id, sizeof(id));
-        snprintf(line, sizeof(line), "\ndisc %s %s", id, discs[d]);
-        if (o + strlen(line) + 1 >= cap) return;
-        memcpy(out + o, line, strlen(line) + 1);
-        o += strlen(line);
+    for (d = 0; discs && d < disc_count; ++d) {
+        int n = snprintf(out + o, cap - o, "%s%s", d ? "|" : "", discs[d]);
+        if (n < 0 || (size_t)n >= cap - o)
+            return 0;
+        o += (size_t)n;
     }
-    host_prepare_file_id(bios, id, sizeof(id));
-    snprintf(line, sizeof(line), "\nbios %s %s", id, bios ? bios : "");
-    if (o + strlen(line) + 1 < cap)
-        memcpy(out + o, line, strlen(line) + 1);
+    return 1;
 }
 
-/* The stamp on disk matches `want` (or, with release_only, its first line). */
+/* The stamp on disk is `want` (or, with release_only, starts with it). */
 static int host_prepare_stamp_matches(const char* want, int release_only) {
     char path[1300], have[8192];
-    size_t n, cmp;
+    size_t n;
     FILE* f;
     if (!host_prepare_stamp_path(path, sizeof(path)) || !(f = fopen(path, "rb")))
         return 0;
@@ -6279,10 +6254,9 @@ static int host_prepare_stamp_matches(const char* want, int release_only) {
     have[n] = '\0';
     while (n && (have[n - 1] == '\n' || have[n - 1] == '\r'))
         have[--n] = '\0';
-    if (!release_only)
-        return strcmp(have, want) == 0;
-    cmp = strcspn(want, "\n");
-    return strncmp(have, want, cmp) == 0 && (have[cmp] == '\n' || have[cmp] == '\0');
+    if (release_only)
+        return strncmp(have, want, strlen(want)) == 0;
+    return strcmp(have, want) == 0;
 }
 
 static void host_prepare_stamp_remove(void) {
@@ -6316,58 +6290,41 @@ static int host_prepare_stamp_write(const char* text) {
 
 /* ---- one --prepare at a time per project ---- */
 
-/* Held until the process exits; the OS releases it however that happens. */
+/* Held until the process exits; the OS releases it however that happens
+ * (the launcher's Cancel ends the whole process tree). Exits 5 while
+ * another run holds it. */
 static void host_prepare_lock(void) {
-    unsigned long long waited = 0;
-#if defined(_WIN32)
-    char name[96];
-    unsigned int h = 2166136261u;
-    const char* p;
-    HANDLE m;
-    DWORD r;
-    /* FNV-1a of the project root without letter case: one name per folder.
-     * Local\ is this session's namespace; it needs no rights. */
-    for (p = g_project_root; *p; ++p) {
-        char c = *p;
-        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
-        if (c == '/') c = '\\';
-        h = (h ^ (unsigned char)c) * 16777619u;
-    }
-    snprintf(name, sizeof(name), "Local\\psxrecomp-prepare-%08x", h);
-    m = CreateMutexA(NULL, FALSE, name);
-    if (!m)
+    char path[1200];
+    int held = 0;
+    if (!join_path(path, sizeof(path), g_project_root, "psxrecomp-prepare.lock"))
         host_prepare_fail(1, "Could not take the setup lock for this game.");
-    for (;;) {
-        r = WaitForSingleObject(m, 5000);
-        if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED)
-            return;
-        if (r != WAIT_TIMEOUT)
-            host_prepare_fail(1, "Could not take the setup lock for this game.");
-        if (waited % 60 == 0)
-            host_prepare_progress(NULL, 0.0f,
-                                  "Waiting for another setup of this game to finish");
-        waited += 5;
+#if defined(_WIN32)
+    {
+        HANDLE h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            if (GetLastError() != ERROR_SHARING_VIOLATION)
+                host_prepare_fail(1, "Could not take the setup lock for this game.");
+            held = 1;
+        }
+        /* Otherwise kept open until the process exits. */
     }
 #else
-    char path[1200];
-    int fd;
-    if (!join_path(path, sizeof(path), g_project_root, ".psxrecomp-prepare.lock"))
-        host_prepare_fail(1, "Could not take the setup lock for this game.");
-    fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-    if (fd < 0)
-        host_prepare_fail(1, "Could not take the setup lock for this game.");
-    for (;;) {
-        if (flock(fd, LOCK_EX | LOCK_NB) == 0)
-            return; /* fd stays open: the lock is ours until exit */
-        if (errno != EWOULDBLOCK && errno != EINTR)
+    {
+        int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (fd < 0)
             host_prepare_fail(1, "Could not take the setup lock for this game.");
-        if (waited % 60 == 0)
-            host_prepare_progress(NULL, 0.0f,
-                                  "Waiting for another setup of this game to finish");
-        sleep(5);
-        waited += 5;
+        if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            if (errno != EWOULDBLOCK)
+                host_prepare_fail(1, "Could not take the setup lock for this game.");
+            close(fd);
+            held = 1;
+        }
+        /* Otherwise fd stays open: the lock is ours until exit. */
     }
 #endif
+    if (held)
+        host_prepare_fail(5, "Another setup of this game is still running.");
 }
 
 static void host_prepare_already_built(void) {
@@ -6432,8 +6389,8 @@ static void host_prepare_or_return(const PsxrecompCodegenHostConfig* cfg,
     /* No disc: a game built for this release is set up; otherwise the disc
      * is what is missing. */
     if (disc_count < 1 || !discs[0][0]) {
-        host_prepare_stamp_text(stamp, sizeof(stamp), NULL, 0, NULL);
-        if (host_prepare_stamp_matches(stamp, 1) &&
+        if (host_prepare_stamp_text(stamp, sizeof(stamp), NULL, 0) &&
+            host_prepare_stamp_matches(stamp, 1) &&
             !psxrecomp_codegen_host_sources_missing(cfg) && path_is_file(g_exe_path))
             host_prepare_already_built();
         host_prepare_wrong_input("game", "Choose your disc image to build the game.");
@@ -6481,17 +6438,22 @@ static void host_prepare_or_return(const PsxrecompCodegenHostConfig* cfg,
         host_prepare_wrong_input("bios", msg);
     }
 
-    /* Built for this release from these files already (or by the run that
-     * held the lock before this one). */
-    host_prepare_stamp_text(stamp, sizeof(stamp), set_paths, disc_count,
-                            bios_abs[0] ? bios_abs : NULL);
-    if (host_prepare_stamp_matches(stamp, 0) &&
-        !psxrecomp_codegen_host_sources_missing(cfg) && path_is_file(g_exe_path))
-        host_prepare_already_built();
-    host_prepare_stamp_remove();
+    if (!host_prepare_stamp_text(stamp, sizeof(stamp), set_paths, disc_count))
+        host_prepare_fail(2, "The game's VERSION file was not found next to "
+                             "this program, or a disc path is too long.");
 
     if (bios && bios[0])
         host_persist_setup(NULL, NULL, bios_abs);
+
+    /* Built for this release from these discs already. A BIOS given now is
+     * still handed to the game beside it. */
+    if (host_prepare_stamp_matches(stamp, 0) &&
+        !psxrecomp_codegen_host_sources_missing(cfg) && path_is_file(g_exe_path)) {
+        if (bios && bios[0])
+            persist_relaunch_sidecars(g_exe_path, disc_count > 1 ? NULL : disc_abs);
+        host_prepare_already_built();
+    }
+    host_prepare_stamp_remove();
 
     /* A set: recorded as the wizard records it (disc.cfg, one line per
      * disc), so generate writes every disc into [game] discs. */
