@@ -6,6 +6,7 @@
 
 #include "psx_bios_known_images.h"
 #include "psx_shared_bios.h"     /* one BIOS folder for every port (PS1B-677) */
+#include "psx_launcher_data.h"   /* RecompLauncher's data folder */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -177,6 +178,9 @@ static int join_path(char* out, size_t cap, const char* a, const char* b) {
 static int store_python_localcache_mirror(const char* virtual_path, char* out,
                                           size_t cap) {
     const char* local = getenv("LOCALAPPDATA");
+    /* Under RecompLauncher nothing outside the game's folders is read. */
+    if (psx_launcher_data())
+        return 0;
     if (!local || !local[0] || !virtual_path || !virtual_path[0])
         return 0;
     size_t llen = strlen(local);
@@ -753,9 +757,23 @@ static int resolve_toolchain_cache_base(const char* base, char* out, size_t cap)
  * toolchain folder (where a fresh install goes, PS1B-687), then the older
  * shared caches: %LOCALAPPDATA%, XDG and ~/.local/share. Those are read so a
  * pack an older setup program or install.sh put there is still found; nothing
- * is installed there unless no project root is known. */
+ * is installed there unless no project root is known.
+ *
+ * Under RecompLauncher (RECOMPLAUNCHER_DATA set) only the game's own folders:
+ * <data>/cache/toolchains/cmake-clang-v1, where a pack is installed, then the
+ * project's toolchain folder. No shared cache, no override variable. */
+#define PSX_LAUNCHER_TOOLCHAIN_SUB "cache/toolchains/cmake-clang-v1"
 static int collect_toolchain_cache_bases(char bases[][1400], int max_n) {
     int n = 0;
+    if (psx_launcher_data()) {
+        if (n < max_n &&
+            psx_launcher_data_path(bases[n], 1400, PSX_LAUNCHER_TOOLCHAIN_SUB))
+            ++n;
+        if (g_project_root[0] && n < max_n &&
+            join_path(bases[n], 1400, g_project_root, "toolchain"))
+            ++n;
+        return n;
+    }
     const char* cache = getenv("RETCOMM_TOOLCHAIN_CACHE");
     if (cache && cache[0] && n < max_n) {
         snprintf(bases[n++], 1400, "%s", cache);
@@ -835,11 +853,14 @@ static int collect_toolchain_cache_bases(char bases[][1400], int max_n) {
 /* Where a new pack is installed: RETCOMM_TOOLCHAIN_CACHE, else
  * RETCOMM_DATA_HOME, else the project's toolchain folder beside the setup
  * program (PS1B-687: the setup is portable and writes nothing to the user's
- * profile). Only without a project root the first older shared cache. */
+ * profile). Only without a project root the first older shared cache.
+ * Under RecompLauncher always <data>/cache/toolchains/cmake-clang-v1. */
 static int preferred_toolchain_cache_root(char* out, size_t cap) {
     char bases[12][1400];
     const char* cache = getenv("RETCOMM_TOOLCHAIN_CACHE");
     const char* data = getenv("RETCOMM_DATA_HOME");
+    if (psx_launcher_data())
+        return psx_launcher_data_path(out, cap, PSX_LAUNCHER_TOOLCHAIN_SUB);
     if (cache && cache[0]) {
         snprintf(out, cap, "%s", cache);
         return 1;
@@ -1773,7 +1794,25 @@ int psxrecomp_codegen_host_sources_missing(
     return bios_backends_missing();
 }
 
+/* A bare file name (bios.cfg, disc.cfg) is the working folder's. Under
+ * RecompLauncher that folder need not be the game's, so the name is taken
+ * beside this program instead, in the game folder. NULL when that folder is
+ * not known. */
+static const char* launcher_cwd_file(const char* path, char* buf, size_t cap) {
+    char self[1100], dir[1100];
+    if (!psx_launcher_data() || !path || !path[0] || path_is_absolute(path))
+        return path;
+    if (host_self_exe_path(self, sizeof(self)) &&
+        dirname_copy(dir, sizeof(dir), self) && join_path(buf, cap, dir, path))
+        return buf;
+    return NULL;
+}
+
 static int read_line_file(const char* path, char* out, size_t cap) {
+    char beside[1200];
+    path = launcher_cwd_file(path, beside, sizeof(beside));
+    if (!path)
+        return 0;
     FILE* f = fopen(path, "r");
     if (!f) return 0;
     if (!fgets(out, (int)cap, f)) {
@@ -1789,8 +1828,12 @@ static int read_line_file(const char* path, char* out, size_t cap) {
 }
 
 static int write_line_file(const char* path, const char* line) {
+    char beside[1200];
     FILE* f;
     if (!path || !path[0])
+        return 0;
+    path = launcher_cwd_file(path, beside, sizeof(beside));
+    if (!path)
         return 0;
     if (!line || !line[0]) {
         remove(path);
@@ -2047,7 +2090,12 @@ static int bios_cfg_sidecar_exists(void) {
     if (g_exe_path[0] && dirname_copy(dir, sizeof(dir), g_exe_path) &&
         join_path(cand, sizeof(cand), dir, "bios.cfg") && path_is_file(cand))
         return 1;
-    if (path_is_file("bios.cfg")) return 1;
+    {
+        char beside[1200];
+        const char* cwd_cfg = launcher_cwd_file("bios.cfg", beside, sizeof(beside));
+        if (cwd_cfg && path_is_file(cwd_cfg))
+            return 1;
+    }
     return 0;
 }
 
@@ -3405,6 +3453,8 @@ static int find_store_localcache_pack_root(char* out, size_t cap) {
     char packages[1100], pattern[1200];
     WIN32_FIND_DATAA fd;
     HANDLE h;
+    if (psx_launcher_data())
+        return 0; /* under RecompLauncher: the game's own folders only */
     if (!local || !local[0])
         return 0;
     if (!join_path(packages, sizeof(packages), local, "Packages"))
@@ -4086,6 +4136,9 @@ static int host_download_and_install_toolchain(
 /* Promote a usable legacy psxrecomp cache into the shared retcomm tree. */
 static int migrate_legacy_psxrecomp_toolchain(void) {
     char legacy[1400], dest[1400], parent[1400];
+    /* Under RecompLauncher the old shared caches are neither read nor copied. */
+    if (psx_launcher_data())
+        return 0;
 #if defined(_WIN32)
     const char* local = getenv("LOCALAPPDATA");
     if (!local || !local[0])
@@ -4225,6 +4278,15 @@ static int host_system_toolchain_ready(void) {
  * PSXRECOMP_TOOLCHAIN_READONLY (which then changes nothing in the project). */
 static int toolchain_scratch_file(char* out, size_t cap, const char* name) {
     char dir[1200], root[1200], dotted[300];
+    /* Under RecompLauncher: a dot-file in <data>/cache/toolchains/…, never
+     * the system temporary folder. */
+    if (psx_launcher_data()) {
+        if (!psx_launcher_data_path(dir, sizeof(dir), PSX_LAUNCHER_TOOLCHAIN_SUB))
+            return 0;
+        mkdir_p(dir);
+        snprintf(dotted, sizeof(dotted), ".%s", name);
+        return path_is_dir(dir) && join_path(out, cap, dir, dotted);
+    }
     if (!toolchain_readonly() && g_project_root[0] &&
         join_path(dir, sizeof(dir), g_project_root, "toolchain") &&
         preferred_toolchain_cache_root(root, sizeof(root)) &&
@@ -4748,8 +4810,10 @@ static int host_remote_toolchain_version(char* out, size_t cap) {
 }
 
 /* 1 = installed pack is older than GitHub /releases/latest (prompt to update).
- * 0 = up to date, not installed, offline, or RETCOMM_TOOLCHAIN_SKIP_UPDATE.
- * Always fills local/remote when discoverable. */
+ * 0 = up to date, not installed, offline, RETCOMM_TOOLCHAIN_SKIP_UPDATE, or
+ * started by RecompLauncher (RECOMPLAUNCHER=1), which installs each release
+ * itself, so the pack a release asks for is fetched when it is missing and
+ * nothing asks to update it. Always fills local/remote when discoverable. */
 static int host_toolchain_update_available(char* local_ver, size_t local_cap,
                                            char* remote_ver, size_t remote_cap) {
     const char* skip = getenv("RETCOMM_TOOLCHAIN_SKIP_UPDATE");
@@ -4761,6 +4825,8 @@ static int host_toolchain_update_available(char* local_ver, size_t local_cap,
     return 0;
 #endif
     if (skip && skip[0] && skip[0] != '0')
+        return 0;
+    if (psx_launcher_started())
         return 0;
     if (!g_project_root[0])
         return 0;
