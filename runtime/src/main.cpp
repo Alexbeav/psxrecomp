@@ -58,7 +58,6 @@ extern "C" int iso_source_bin_path(void*,char*,uint32_t);
 #include "psx_bios_backend.h"
 #include "psx_bios_module.h"
 #include "psx_shared_bios.h"
-#include "psx_launcher_data.h"
 #include "psx_cycles.h"
 #include "starvation_ring.h"
 #include "load_accel.h"
@@ -19790,8 +19789,7 @@ static const char kCliUsage[] =
     "  --data-dir <dir>          keep settings.toml, bios.cfg, disc.cfg, memory\n"
     "                            cards, saves, key bindings and cache/ in <dir>\n"
     "                            instead of beside the program (created if missing;\n"
-    "                            a relative <dir> is taken from the program folder;\n"
-    "                            RECOMPLAUNCHER_DATA when that is set instead)\n"
+    "                            a relative <dir> is taken from the program folder)\n"
     "  --memcard-dir <dir>       memory cards and game options in <dir> (wins over\n"
     "                            --data-dir for cards)\n"
     "  --set SECTION.KEY=VALUE   override one settings.toml value for this run only,\n"
@@ -20144,10 +20142,6 @@ int main(int argc, char** argv) {
             force_no_launcher = true;
         }
     }
-    /* Started by RecompLauncher without --data-dir: its data folder
-     * (RECOMPLAUNCHER_DATA, psx_launcher_data.h) is the data directory, so
-     * settings, sidecars, memory cards and caches stay with the game. */
-    if (!cli_data_dir) cli_data_dir = psx_launcher_data();
     /* --data-dir: anchored on the exe directory like every relative runtime
      * path (never cwd), created now, before anything reads or writes there. */
     if (cli_data_dir) {

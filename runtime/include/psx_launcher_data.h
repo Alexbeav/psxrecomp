@@ -7,8 +7,12 @@
  * the game. Caches, anything that can be made again, go in its cache/
  * subfolder, which backups and cloud saves leave out.
  *
- *   RECOMPLAUNCHER_DATA set   -> settings, BIOS folder: <data>/...
+ *   RECOMPLAUNCHER_DATA set   -> shared BIOS folder: <data>/bios
  *                                toolchain pack, mod caches: <data>/cache/...
+ *                                settings, sidecars and memory cards stay in
+ *                                the game folder, as without the launcher;
+ *                                a bare file name is taken beside the program,
+ *                                not from the working folder
  *   not set                   -> every place as before
  *
  * RECOMPLAUNCHER=1 is set for every game the launcher starts. The launcher
