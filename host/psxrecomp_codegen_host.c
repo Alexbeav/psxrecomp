@@ -6421,10 +6421,28 @@ static void host_prepare_or_return(const PsxrecompCodegenHostConfig* cfg,
                      "choose your %s dump (512 KB).", psx_expected_bios_label());
             host_prepare_wrong_input("bios", msg);
         }
-    } else if (resolve_bios_arg(bios_abs, sizeof(bios_abs))) {
-        /* The usual order found one (bios.cfg, beside the install, the
-         * shared folder). */
-    } else if (host_title_requires_retail_bios()) {
+    }
+
+    if (!host_prepare_stamp_text(stamp, sizeof(stamp), set_paths, disc_count))
+        host_prepare_fail(2, "The game's VERSION file was not found next to "
+                             "this program, or a disc path is too long.");
+
+    if (bios_abs[0])
+        host_persist_setup(NULL, NULL, bios_abs);
+
+    /* Built for this release from these discs already. A BIOS given now is
+     * still handed to the game beside it. */
+    if (host_prepare_stamp_matches(stamp, 0) &&
+        !psxrecomp_codegen_host_sources_missing(cfg) && path_is_file(g_exe_path)) {
+        if (bios_abs[0])
+            persist_relaunch_sidecars(g_exe_path, disc_count > 1 ? NULL : disc_abs);
+        host_prepare_already_built();
+    }
+
+    /* Not given: the usual order (bios.cfg, beside the install, the shared
+     * folder). */
+    if (!bios_abs[0] && !resolve_bios_arg(bios_abs, sizeof(bios_abs)) &&
+        host_title_requires_retail_bios()) {
         char dir[1100];
         /* Made here, so the folder the message names is there to drop the
          * dump into; any file name will do (shared_bios_find). */
@@ -6436,22 +6454,6 @@ static void host_prepare_or_return(const PsxrecompCodegenHostConfig* cfg,
                  "Choose it, or put the dump (any file name) in %s.",
                  psx_expected_bios_label(), dir);
         host_prepare_wrong_input("bios", msg);
-    }
-
-    if (!host_prepare_stamp_text(stamp, sizeof(stamp), set_paths, disc_count))
-        host_prepare_fail(2, "The game's VERSION file was not found next to "
-                             "this program, or a disc path is too long.");
-
-    if (bios && bios[0])
-        host_persist_setup(NULL, NULL, bios_abs);
-
-    /* Built for this release from these discs already. A BIOS given now is
-     * still handed to the game beside it. */
-    if (host_prepare_stamp_matches(stamp, 0) &&
-        !psxrecomp_codegen_host_sources_missing(cfg) && path_is_file(g_exe_path)) {
-        if (bios && bios[0])
-            persist_relaunch_sidecars(g_exe_path, disc_count > 1 ? NULL : disc_abs);
-        host_prepare_already_built();
     }
     host_prepare_stamp_remove();
 
