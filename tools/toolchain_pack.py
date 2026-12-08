@@ -95,6 +95,18 @@ def set_persist_env(on: bool) -> None:
     _PERSIST_ENV = bool(on)
 
 
+def launcher_cache_root() -> Optional[Path]:
+    """<data>/cache/toolchains/cmake-clang-v1 when RecompLauncher started this
+    (RECOMPLAUNCHER_DATA set); None otherwise. Under the launcher a game reads
+    and writes only in its own folder and its data folder, so this is the
+    install root and, with the project's toolchain folder, the only lookup root
+    (runtime/include/psx_launcher_data.h holds the same rule for the C side)."""
+    data = (os.environ.get("RECOMPLAUNCHER_DATA") or "").strip()
+    if not data:
+        return None
+    return Path(data) / "cache" / "toolchains" / PACK_ID
+
+
 def use_project_root(project_root) -> None:
     """Make <project_root>/toolchain the install root and a lookup root."""
     global _PROJECT_ROOT
@@ -113,7 +125,14 @@ def _scratch_dir() -> Optional[str]:
     temporary folder as before without a project, when RETCOMM_TOOLCHAIN_CACHE or
     RETCOMM_DATA_HOME moves the install elsewhere, when the folder is a link into
     a pack, or with the read-only switch (which then changes nothing in the
-    project)."""
+    project). Under RecompLauncher the launcher's cache folder."""
+    launcher = launcher_cache_root()
+    if launcher is not None:
+        try:
+            launcher.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return None
+        return str(launcher)
     root = project_cache_root()
     overridden = any((os.environ.get(name) or "").strip()
                      for name in ("RETCOMM_TOOLCHAIN_CACHE", "RETCOMM_DATA_HOME"))
@@ -773,8 +792,11 @@ def _dedupe_paths(paths: list[Path]) -> list[Path]:
 
 
 def retcomm_data_homes() -> list[Path]:
-    """Candidate …/retcomm data roots (RETCOMM_DATA_HOME, XDG, ~/.local/share)."""
+    """Candidate …/retcomm data roots (RETCOMM_DATA_HOME, XDG, ~/.local/share).
+    None under RecompLauncher (launcher_cache_root)."""
     homes: list[Path] = []
+    if launcher_cache_root() is not None:
+        return homes
     env = (os.environ.get("RETCOMM_DATA_HOME") or "").strip()
     if os.environ.get("PSX_STUDIO_PROJECT_ONLY") == "1":
         if not env:
@@ -804,8 +826,17 @@ def shared_cache_roots() -> list[Path]:
     Order: RETCOMM_TOOLCHAIN_CACHE, RETCOMM_DATA_HOME, the project's toolchain
     folder (PS1B-687), then the older shared caches — Retro (`retcomm`) first,
     legacy `psxrecomp` after — which are read where they are.
+
+    Under RecompLauncher only launcher_cache_root() and the project's folder.
     """
     roots: list[Path] = []
+    launcher = launcher_cache_root()
+    if launcher is not None:
+        roots.append(launcher)
+        project = project_cache_root()
+        if project is not None:
+            roots.append(project)
+        return _dedupe_paths(roots)
     cache = (os.environ.get("RETCOMM_TOOLCHAIN_CACHE") or "").strip()
     if cache:
         roots.append(Path(cache).expanduser())
@@ -831,7 +862,12 @@ def shared_cache_roots() -> list[Path]:
 def preferred_install_root() -> Path:
     """Where newly downloaded / offline-unpacked packs land: RETCOMM_TOOLCHAIN_CACHE,
     else RETCOMM_DATA_HOME, else the project's toolchain folder (PS1B-687). Only a
-    call that names no project falls back to the older shared cache."""
+    call that names no project falls back to the older shared cache. Under
+    RecompLauncher always launcher_cache_root()."""
+    launcher = launcher_cache_root()
+    if launcher is not None:
+        launcher.mkdir(parents=True, exist_ok=True)
+        return launcher
     cache = (os.environ.get("RETCOMM_TOOLCHAIN_CACHE") or "").strip()
     if cache:
         r = Path(cache).expanduser()
@@ -958,8 +994,9 @@ def migrate_legacy_psxrecomp_cache(log=None) -> None:
     """Copy legacy psxrecomp cache into retcomm when retcomm has no usable pack.
 
     Not with a project: its packs install into the project's toolchain folder,
-    and the legacy cache is read where it is (PS1B-687)."""
-    if _PROJECT_ROOT is not None:
+    and the legacy cache is read where it is (PS1B-687). Never under
+    RecompLauncher."""
+    if _PROJECT_ROOT is not None or launcher_cache_root() is not None:
         return
     retcomm = next((r for r in shared_cache_roots() if "retcomm" in r.parts), None)
     legacy = next((r for r in shared_cache_roots() if "psxrecomp" in r.parts), None)
