@@ -25,6 +25,12 @@ wizard can record every disc a player owns and none of them reach the roster.
 Refuses to write when verify_disc_set.py rejects the set: a set that is not one
 program is a mistake to surface, not a config to record.
 
+Under RecompLauncher (RECOMPLAUNCHER_DATA set), or with --user-toml, those
+keys are written to the player's own file instead ({data}/game.user.toml,
+tools/game_user_toml.py), which every reader layers over game.toml: a release
+replaces game.toml and would otherwise drop the player's discs. game.toml is
+then left as shipped.
+
 Usage:
   python3 update_disc_set.py --game-toml game.toml disc1.cue disc2.cue disc3.cue
   python3 update_disc_set.py --game-toml game.toml --check disc1.cue ...
@@ -42,8 +48,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(1, str(HERE.parent))
 
 import probe_disc  # noqa: E402
+from game_user_toml import render_user_toml, user_toml_path  # noqa: E402
 
 
 def ensure_chd_reader(project_root: Path) -> bool:
@@ -223,7 +231,12 @@ def main() -> int:
                     help="keep disc_probe*.json / disc_set.json here. Omitted, "
                          "they are written to a temp dir and discarded -- the "
                          "default must not dirty the project.")
+    ap.add_argument("--user-toml", default="",
+                    help="write the discs to this player file instead of game.toml "
+                         "(default under RecompLauncher: {data}/game.user.toml)")
     args = ap.parse_args()
+    user_toml = (Path(args.user_toml).expanduser() if args.user_toml
+                 else user_toml_path())
 
     game_toml = Path(args.game_toml).expanduser()
     if not game_toml.is_file():
@@ -286,6 +299,32 @@ def main() -> int:
                   file=sys.stderr)
             return 1
 
+    project = game_toml.resolve().parent
+    paths = [config_disc_path(c, project) for c in cues]
+    serials = [p.serial or "" for p in probes]
+    fps = [p.required_disc_fp or "" for p in probes]
+
+    if user_toml is not None:
+        if tmp is not None:
+            tmp.cleanup()
+        shipped = TomlSurgeon(game_toml.read_text(encoding="utf-8"))
+        text = render_user_toml(paths, serials, fps,
+                                netplay=shipped._section_bounds("netplay")[0] >= 0)
+        before = user_toml.read_text(encoding="utf-8") if user_toml.is_file() else None
+        if args.check:
+            if text != before:
+                print(f"out of date: {user_toml}", file=sys.stderr)
+                return 1
+            print(f"ok: {user_toml}")
+            return 0
+        if text != before:
+            user_toml.parent.mkdir(parents=True, exist_ok=True)
+            part = user_toml.with_name(user_toml.name + ".tmp")
+            part.write_text(text, encoding="utf-8")
+            part.replace(user_toml)
+        print(f"updated {user_toml} for {len(paths)} disc(s)")
+        return 0
+
     surgeon = TomlSurgeon(game_toml.read_text(encoding="utf-8"))
 
     def set_array(section: str, key: str, values: list[str],
@@ -294,11 +333,6 @@ def main() -> int:
             return          # already says this; leave the author's formatting
         surgeon.replace(section, key, render_array(key, values),
                         anchor_after=anchor_after)
-
-    project = game_toml.resolve().parent
-    paths = [config_disc_path(c, project) for c in cues]
-    serials = [p.serial or "" for p in probes]
-    fps = [p.required_disc_fp or "" for p in probes]
 
     if len(paths) == 1:
         surgeon.drop("game", "discs")

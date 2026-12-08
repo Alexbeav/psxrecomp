@@ -3957,6 +3957,11 @@ add_executable(sio_nymashock_dualshock_test tests/test_sio_nymashock_dualshock.c
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_toolchain_portable_install.py
                          --compiler ${CMAKE_C_COMPILER})
         set_tests_properties(toolchain_portable_install_test PROPERTIES SKIP_RETURN_CODE 77)
+        # Under RecompLauncher the player's discs live in {data}/game.user.toml,
+        # layered over game.toml by the CLI.
+        add_test(NAME game_user_toml_test
+                 COMMAND ${Python3_EXECUTABLE} -B
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_game_user_toml.py)
         # PS1B-416: on Linux and macOS a pack in use (held by the CLI or the
         # setup host that put it on PATH) is neither renamed nor replaced by an
         # install or a prune. On Windows it prints "SKIP:"; read that as Skipped.
