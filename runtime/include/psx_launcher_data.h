@@ -8,6 +8,8 @@
  * subfolder, which backups and cloud saves leave out.
  *
  *   RECOMPLAUNCHER_DATA set   -> settings, BIOS folder: <data>/...
+ *                                the player's discs: <data>/game.user.toml,
+ *                                  layered over the shipped game.toml
  *                                toolchain pack, mod caches: <data>/cache/...
  *   not set                   -> every place as before
  *
