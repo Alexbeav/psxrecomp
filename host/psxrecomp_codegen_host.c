@@ -2184,15 +2184,16 @@ static int host_path_is_absolute(const char* p) {
  *
  * Only [game] discs is recognised, and only string entries -- anything else in
  * the file is skipped rather than guessed at. */
-static void load_game_toml_disc_roster(void) {
+/* [game] discs of one file into g_disc_paths. Returns 1 when the file names
+ * its discs at all ([game] disc or discs), 0 otherwise. */
+static int read_disc_roster_file(const char* path) {
     FILE* f;
     char line[1600];
-    int in_game = 0, in_array = 0, i;
+    int in_game = 0, in_array = 0, names = 0;
 
     g_num_discs = 0;
-    if (!g_game_toml[0]) return;
-    f = fopen(g_game_toml, "rb");
-    if (!f) return;
+    f = fopen(path, "rb");
+    if (!f) return 0;
 
     while (fgets(line, sizeof(line), f)) {
         const char* p = line;
@@ -2204,6 +2205,11 @@ static void load_game_toml_disc_roster(void) {
             }
             if (*p == '#' || !*p) continue;
             if (!in_game) continue;
+            if (strncmp(p, "disc", 4) == 0) {
+                const char* q = p + 4;
+                while (*q == ' ' || *q == '\t') ++q;
+                if (*q == '=') names = 1;       /* a single disc */
+            }
             if (strncmp(p, "discs", 5) != 0) continue;
             p += 5;
             while (*p == ' ' || *p == '\t') ++p;
@@ -2211,6 +2217,7 @@ static void load_game_toml_disc_roster(void) {
             if (*p != '=') continue;
             ++p;
             in_array = 1;
+            names = 1;
         }
         for (; *p; ++p) {
             if (*p == ']') { in_array = 0; break; }
@@ -2233,6 +2240,21 @@ static void load_game_toml_disc_roster(void) {
         if (!in_array) break;
     }
     fclose(f);
+    return names;
+}
+
+static void load_game_toml_disc_roster(void) {
+    char user[1200];
+    int i;
+
+    g_num_discs = 0;
+    /* Under RecompLauncher the player's discs are in its game.user.toml
+     * (tools/game_user_toml.py); when it names any, game.toml's are not used. */
+    if (!psx_launcher_data_path(user, sizeof(user), "game.user.toml") ||
+        !read_disc_roster_file(user)) {
+        if (!g_game_toml[0]) return;
+        read_disc_roster_file(g_game_toml);
+    }
 
     /* game.toml may hold repo-relative paths. The launcher existence-checks
      * what we publish, and its cwd is not necessarily the project root, so a
