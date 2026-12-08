@@ -1795,14 +1795,23 @@ int psxrecomp_codegen_host_sources_missing(
 }
 
 /* A bare file name (bios.cfg, disc.cfg) is the working folder's. Under
- * RecompLauncher that folder need not be the game's, so it is neither read
- * nor written there; the project root and the data folder hold those files. */
-static int launcher_skips_cwd_file(const char* path) {
-    return psx_launcher_data() && path && !path_is_absolute(path);
+ * RecompLauncher that folder need not be the game's, so the name is taken
+ * beside this program instead, in the game folder. NULL when that folder is
+ * not known. */
+static const char* launcher_cwd_file(const char* path, char* buf, size_t cap) {
+    char self[1100], dir[1100];
+    if (!psx_launcher_data() || !path || !path[0] || path_is_absolute(path))
+        return path;
+    if (host_self_exe_path(self, sizeof(self)) &&
+        dirname_copy(dir, sizeof(dir), self) && join_path(buf, cap, dir, path))
+        return buf;
+    return NULL;
 }
 
 static int read_line_file(const char* path, char* out, size_t cap) {
-    if (launcher_skips_cwd_file(path))
+    char beside[1200];
+    path = launcher_cwd_file(path, beside, sizeof(beside));
+    if (!path)
         return 0;
     FILE* f = fopen(path, "r");
     if (!f) return 0;
@@ -1819,10 +1828,12 @@ static int read_line_file(const char* path, char* out, size_t cap) {
 }
 
 static int write_line_file(const char* path, const char* line) {
+    char beside[1200];
     FILE* f;
     if (!path || !path[0])
         return 0;
-    if (launcher_skips_cwd_file(path))
+    path = launcher_cwd_file(path, beside, sizeof(beside));
+    if (!path)
         return 0;
     if (!line || !line[0]) {
         remove(path);
@@ -1836,28 +1847,14 @@ static int write_line_file(const char* path, const char* line) {
     return 1;
 }
 
-/* The folder the product reads its sidecars and settings.toml from: beside
- * its exe, or under RecompLauncher the data folder (the runtime takes
- * RECOMPLAUNCHER_DATA as its --data-dir). */
-static int product_user_dir(const char* near_exe, char* dir, size_t cap) {
-    if (psx_launcher_data()) {
-        if (!psx_launcher_data_path(dir, cap, ""))
-            return 0;
-        mkdir_p(dir);
-        return 1;
-    }
-    return dirname_copy(dir, cap, near_exe);
-}
-
 /* Sidecars are loaded next to argv[0]. Setup host is often zip-root while the
- * rebuilt binary lives under build/ — write beside the game binary too.
- * Under RecompLauncher: in the data folder, where the product reads them. */
+ * rebuilt binary lives under build/ — write beside the game binary too. */
 static void write_sidecar_near_exe(const char* near_exe, const char* name,
                                    const char* value) {
     char dir[1100], path[1200];
     if (!near_exe || !near_exe[0] || !name || !name[0])
         return;
-    if (!product_user_dir(near_exe, dir, sizeof(dir)))
+    if (!dirname_copy(dir, sizeof(dir), near_exe))
         return;
     if (!join_path(path, sizeof(path), dir, name))
         return;
@@ -2093,8 +2090,12 @@ static int bios_cfg_sidecar_exists(void) {
     if (g_exe_path[0] && dirname_copy(dir, sizeof(dir), g_exe_path) &&
         join_path(cand, sizeof(cand), dir, "bios.cfg") && path_is_file(cand))
         return 1;
-    if (!launcher_skips_cwd_file("bios.cfg") && path_is_file("bios.cfg"))
-        return 1;
+    {
+        char beside[1200];
+        const char* cwd_cfg = launcher_cwd_file("bios.cfg", beside, sizeof(beside));
+        if (cwd_cfg && path_is_file(cwd_cfg))
+            return 1;
+    }
     return 0;
 }
 
@@ -2381,7 +2382,7 @@ static void sync_project_disc_cfg_to_product(const char* near_exe) {
 
     if (!near_exe || !near_exe[0] || !g_project_root[0])
         return;
-    if (!product_user_dir(near_exe, dir, sizeof(dir)) ||
+    if (!dirname_copy(dir, sizeof(dir), near_exe) ||
         !join_path(dst, sizeof(dst), dir, "disc.cfg") ||
         !join_path(src, sizeof(src), g_project_root, "disc.cfg"))
         return;
@@ -2412,7 +2413,7 @@ static void sync_project_disc_cfg_to_product(const char* near_exe) {
  * publish a completely written temporary without replacing a player's file. */
 static void sync_project_settings_to_product(const char *near_exe) {
     char dir[1100],src[1200],dst[1200],tmp[1250];
-    if(!near_exe || !g_project_root[0] || !product_user_dir(near_exe,dir,sizeof dir) ||
+    if(!near_exe || !g_project_root[0] || !dirname_copy(dir,sizeof dir,near_exe) ||
        !join_path(src,sizeof src,g_project_root,"settings.toml") ||
        !join_path(dst,sizeof dst,dir,"settings.toml") || host_paths_same_file(src,dst)) return;
     FILE *in=fopen(src,"rb"); if(!in)return;
