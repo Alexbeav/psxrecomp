@@ -19774,6 +19774,8 @@ static const char kCliUsage[] =
     "\n"
     "Start:\n"
     "  --disc <path>             mount this disc image (.cue/.bin/.chd/.iso)\n"
+    "  --disc1 .. --disc8 <path> the image for that disc of a multi-disc set\n"
+    "                            (also --discN=<path>); replaces game.toml's\n"
     "  --bios <path>             use this BIOS image instead of the remembered one\n"
     "  --game <toml>             load this game config instead of the bundled one\n"
     "  --launcher                show the launcher (wins over skip_launcher)\n"
@@ -19836,8 +19838,9 @@ static bool cli_help_requested(int argc, char** argv) {
             return true;
         /* Values of options are not switches: --window-title -h stays a title. */
         static const char* const kTakesValue[] = {
-            "--disc", "--bios", "--game", "--renderer", "--window-title",
-            "--data-dir", "--memcard-dir", "--set", "--debug-port", "--replay",
+            "--disc", "--disc1", "--disc2", "--disc3", "--disc4", "--disc5",
+            "--disc6", "--disc7", "--disc8", "--bios", "--game", "--renderer",
+            "--window-title", "--data-dir", "--memcard-dir", "--set", "--debug-port", "--replay",
             "--replay-verdict", "--net-slot", "--net-input-player", "--net-bind",
             "--net-peer", "--net-delay", "--net-session-id", "--netplay-query"};
         for (const char* v : kTakesValue)
@@ -19967,6 +19970,8 @@ int main(int argc, char** argv) {
     const char* cli_data_dir = nullptr;      /* --data-dir: every per-player file */
     int         cli_window_mode = -1;        /* --fullscreen 1 / --windowed 0; -1 = settings */
     std::vector<std::string> cli_settings_overrides;  /* --set, in order */
+    /* --disc1..--disc8: the player's image for that disc of the set. */
+    std::vector<std::string> cli_numbered_discs(8);
     std::vector<std::string> cli_path_arg_storage;
     cli_path_arg_storage.reserve((size_t)argc);
     auto is_cli_option = [](const char* arg) {
@@ -20044,6 +20049,15 @@ int main(int argc, char** argv) {
             game_config_path = consume_path_arg(i);
         } else if (std::strcmp(argv[i], "--disc") == 0 && i + 1 < argc) {
             disc_override_path = consume_path_arg(i);
+        } else if (std::strncmp(argv[i], "--disc", 6) == 0 &&
+                   argv[i][6] >= '1' && argv[i][6] <= '8' &&
+                   (argv[i][7] == '\0' || argv[i][7] == '=')) {
+            /* --disc1..--disc8 <image> or =<image>: that disc of the set. */
+            const size_t n = (size_t)(argv[i][6] - '1');
+            if (argv[i][7] == '=')
+                cli_numbered_discs[n] = argv[i] + 8;
+            else if (i + 1 < argc)
+                cli_numbered_discs[n] = consume_path_arg(i);
         } else if (std::strcmp(argv[i], "--debug-port") == 0 && i + 1 < argc) {
             cli_debug_port = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--memcard-dir") == 0 && i + 1 < argc) {
@@ -20422,6 +20436,16 @@ int main(int argc, char** argv) {
                     return 2;
                 }
                 g_disc_metadata_roster = std::move(relocated);
+            }
+            /* --disc1..--disc8 replace those discs of the set (a launcher
+             * names every disc this way); one past the end extends it. */
+            for (size_t n = 0; n < cli_numbered_discs.size(); ++n) {
+                if (cli_numbered_discs[n].empty()) continue;
+                const std::filesystem::path given(cli_numbered_discs[n]);
+                if (n < g_disc_metadata_roster.size())
+                    g_disc_metadata_roster[n] = given;
+                else if (n == g_disc_metadata_roster.size())
+                    g_disc_metadata_roster.push_back(given);
             }
             g_disc_serials = gc.disc_serials;
             g_disc_netplay_fps = gc.netplay_required_disc_fps;
@@ -21074,6 +21098,10 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    /* --disc1 without a set to choose from is the disc to start, as --disc
+     * is; with a set, the disc picked last (settings.toml) still starts. */
+    if (!disc_override_path && !cli_numbered_discs[0].empty() && game_discs.size() <= 1)
+        disc_override_path = cli_numbered_discs[0].c_str();
 #if defined(RECOMP_LAUNCHER)
     launcher_boot_timing_mark("host:game_config_done");
 #endif

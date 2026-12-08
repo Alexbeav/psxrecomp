@@ -6149,7 +6149,9 @@ static void host_collect_diagnostics_or_return(
  * CLI's exit code (3 = the disc was refused), else 1.
  *
  * Arguments take either form: --disc <image> or --disc=<image>, the same for
- * --bios. A set is one --disc per disc, in order. --bios is optional: without
+ * --bios. A set is one --disc per disc, in order, or --disc1..--disc8 by
+ * position; given by position, a disc of the shipped set that is left out is
+ * asked for (wrong-input discN). --bios is optional: without
  * it the BIOS comes from the usual order (bios.cfg, a dump beside the install,
  * the shared BIOS folder, psx_shared_bios.h). A title that needs a retail
  * BIOS stops before Generate when none is found, naming the folder.
@@ -6283,6 +6285,33 @@ static int host_argv_values(int argc, char** argv, const char* flag,
         if (used && n < cap)
             out[n++] = v;
     }
+    return n;
+}
+
+/* --disc1=<image> .. --disc8=<image> (or spaced): the set by position, for a
+ * launcher that names every disc. Positions not given are "". Returns the
+ * highest position given, 0 when none is. */
+static int host_argv_numbered_discs(int argc, char** argv, const char** out) {
+    char flag[16];
+    int n, highest = 0;
+    for (n = 1; n <= PSX_HOST_MAX_DISCS; ++n) {
+        const char* v;
+        snprintf(flag, sizeof(flag), "--disc%d", n);
+        v = host_argv_value(argc, argv, flag);
+        out[n - 1] = v ? v : "";
+        if (v)
+            highest = n;
+    }
+    return highest;
+}
+
+/* How many discs the shipped game.toml's set has (1 for [game] disc, 0 when
+ * it names none). */
+static int host_shipped_disc_count(void) {
+    int n = 0;
+    if (g_game_toml[0] && read_disc_roster_file(g_game_toml))
+        n = g_num_discs > 0 ? g_num_discs : 1;
+    load_game_toml_disc_roster();   /* back to the roster the wizard shows */
     return n;
 }
 
@@ -6441,8 +6470,10 @@ static void host_prepare_or_return(const PsxrecompCodegenHostConfig* cfg,
     HostPrepareSpan span;
     /* One --disc per disc of the set, in order; the first is the boot disc. */
     const char* discs[PSX_HOST_MAX_DISCS + 1];
-    const int disc_count = host_argv_values(argc, argv, "--disc", discs,
-                                            PSX_HOST_MAX_DISCS + 1);
+    int disc_count = host_argv_values(argc, argv, "--disc", discs,
+                                      PSX_HOST_MAX_DISCS + 1);
+    const char* numbered[PSX_HOST_MAX_DISCS];
+    const int numbered_count = host_argv_numbered_discs(argc, argv, numbered);
     const char* bios = host_argv_value(argc, argv, "--bios");
     char set_abs[PSX_HOST_MAX_DISCS][1100];
     const char* set_paths[PSX_HOST_MAX_DISCS];
@@ -6457,6 +6488,13 @@ static void host_prepare_or_return(const PsxrecompCodegenHostConfig* cfg,
         snprintf(msg, sizeof(msg), "at most %d discs (--disc once per disc)",
                  PSX_HOST_MAX_DISCS);
         host_prepare_fail(2, msg);
+    }
+    if (numbered_count) {
+        if (disc_count)
+            host_prepare_fail(2, "Give the discs either as --disc or as "
+                                 "--disc1..--disc8, not both.");
+        memcpy(discs, numbered, sizeof(numbered));
+        disc_count = numbered_count;
     }
 
     /* The wizard's own wiring: project root, CLI, game.toml, build paths. */
@@ -6473,6 +6511,14 @@ static void host_prepare_or_return(const PsxrecompCodegenHostConfig* cfg,
                              "the build folder.");
 
     host_prepare_lock();
+
+    /* Numbered discs name the whole set: a disc of the shipped set that was
+     * not given is asked for (a launcher leaves out an empty --discN=). */
+    if (numbered_count) {
+        const int shipped = host_shipped_disc_count();
+        while (disc_count < shipped)
+            discs[disc_count++] = "";
+    }
 
     /* No disc: a game built for this release is set up; otherwise the disc
      * is what is missing. */
