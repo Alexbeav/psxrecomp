@@ -1930,6 +1930,30 @@ GameConfig load_game_config(const fs::path& config_path_in) {
                     std::to_string(discs.size()) + " disc(s)");
         }
     }
+    /* The program that boots each disc of the set; see
+     * GameConfig::program_exes. It must name one program per disc, name this
+     * program at its own positions, and be a bare file name. */
+    std::vector<std::string> program_exes;
+    std::string set_name;
+    if (game.contains("program_exes")) {
+        program_exes = toml::find<std::vector<std::string>>(game, "program_exes");
+        if (program_discs.empty() || program_exes.size() != discs.size())
+            throw std::runtime_error(
+                "[game] program_exes needs [game] program_discs and one entry "
+                "per disc in [game] discs");
+        for (const auto& exe : program_exes)
+            if (exe.empty() || exe.find_first_of("/\\:") != std::string::npos ||
+                exe == "." || exe == "..")
+                throw std::runtime_error(
+                    "[game] program_exes entries must be file names without a folder");
+        for (int own : program_discs)
+            if (program_exes[(size_t)own - 1] != program_exes[(size_t)program_discs[0] - 1])
+                throw std::runtime_error(
+                    "[game] program_exes must name one program for every disc in "
+                    "[game] program_discs");
+        if (game.contains("set_name"))
+            set_name = toml::find<std::string>(game, "set_name");
+    }
 
     // Optional expected disc identity (launcher verification badge).
     bool has_disc_crc = false;
@@ -3040,6 +3064,8 @@ GameConfig load_game_config(const fs::path& config_path_in) {
         /*discs*/            discs,
         /*disc_serials*/     disc_serials,
         /*program_discs*/    program_discs,
+        /*program_exes*/     program_exes,
+        /*set_name*/         set_name,
         /*has_disc_crc*/     has_disc_crc,
         /*disc_crc*/         disc_crc,
         /*disc_sha1*/        disc_sha1,

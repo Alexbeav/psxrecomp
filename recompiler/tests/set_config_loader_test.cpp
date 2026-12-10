@@ -153,6 +153,43 @@ int main() {
                                game_head + "[recompiler]\nout_dir = \"generated\"\n")),
           "a single-program config without seeds is refused");
 
+    /* 4. A program of a set that names its programs (program_exes). */
+    const std::string program_head = game_head +
+        "discs = [\"disc-1.cue\", \"disc-2.cue\"]\n"
+        "disc_serials = [\"SLUS-00748\", \"SLUS-00756\"]\n"
+        "program_discs = [1]\n";
+    const std::string seeds = "[recompiler]\nseeds = \"seeds.json\"\n";
+    try {
+        const auto gc = PSXRecompV4::load_game_config(write_config(folder / "exes", "game.toml",
+            program_head + "program_exes = [\"RE2_Leon\", \"RE2_Claire\"]\n"
+                           "set_name = \"Resident Evil 2\"\n" + seeds));
+        check(gc.program_exes.size() == 2 && gc.program_exes[0] == "RE2_Leon" &&
+                  gc.program_exes[1] == "RE2_Claire",
+              "program_exes names the program of each disc");
+        check(gc.set_name == "Resident Evil 2", "set_name is read with program_exes");
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "FAIL: a program naming its siblings was refused: %s\n", ex.what());
+        ++failures;
+    }
+    {
+        const auto gc = PSXRecompV4::load_game_config(
+            write_config(folder / "noexes", "game.toml", program_head + seeds));
+        check(gc.program_exes.empty() && gc.set_name.empty(),
+              "a program without program_exes keeps its own discs only");
+    }
+    check(refused(write_config(folder / "exes-short", "game.toml",
+                               program_head + "program_exes = [\"RE2_Leon\"]\n" + seeds)),
+          "program_exes with fewer entries than discs is refused");
+    check(refused(write_config(folder / "exes-path", "game.toml",
+                               program_head + "program_exes = [\"RE2_Leon\", \"../RE2_Claire\"]\n" +
+                                   seeds)),
+          "a program_exes entry with a folder is refused");
+    check(refused(write_config(folder / "exes-alone", "game.toml",
+                               game_head + "discs = [\"disc-1.cue\", \"disc-2.cue\"]\n"
+                                           "program_exes = [\"RE2_Leon\", \"RE2_Claire\"]\n" +
+                                   seeds)),
+          "program_exes without program_discs is refused");
+
     fs::remove_all(folder, ignored);
     if (failures) {
         std::fprintf(stderr, "set_config_loader_test: %d failure(s)\n", failures);

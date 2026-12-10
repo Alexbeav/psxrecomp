@@ -3301,6 +3301,10 @@ static std::unordered_map<std::string, std::string> g_disc_serials;
 static std::vector<std::filesystem::path> g_disc_metadata_roster;
 static std::vector<std::string> g_route_disc_serials, g_route_disc_netplay_fps;
 static std::vector<int> g_program_discs;
+/* [game] program_exes and set_name: with them the launcher lists every disc
+ * of the set, and a disc another program boots starts that program. */
+static std::vector<std::string> g_program_exes;
+static std::string g_set_name;
 
 
 
@@ -3320,8 +3324,12 @@ static std::string uppercase_ascii(std::string s);
  * gated against another disc's number. */
 static std::string expected_serial_for_disc(const std::filesystem::path& disc,
                                             const std::string& fallback) {
+    /* A program that can start its siblings judges every disc of the set by
+     * that disc's own serial: the launcher offers them all. */
+    static const std::vector<int> every_disc;
     return PSXRecompV4::disc_roster_expected_serial(
-        g_disc_metadata_roster, g_route_disc_serials, g_program_discs, disc, fallback);
+        g_disc_metadata_roster, g_route_disc_serials,
+        g_program_exes.empty() ? g_program_discs : every_disc, disc, fallback);
 }
 
 static std::string serial_for_list_judgement(const std::filesystem::path& disc,
@@ -19461,6 +19469,13 @@ int main(int argc, char** argv) {
     /* 1-based selected disc, from settings.toml [disc] selected. Kept at main
      * scope because it round-trips through both launcher entry points. */
     int selected_disc_index = 1;
+    /* The discs the launcher offers, and what [disc] selected counts in: this
+     * build's own discs, or, for a program of a set that names its programs
+     * ([game] program_exes), every disc of the set. A disc another program
+     * boots then starts that program (see program_set_handoff below). */
+    auto launcher_discs = [&]() -> const std::vector<std::filesystem::path>& {
+        return g_program_exes.empty() ? game_discs : g_disc_metadata_roster;
+    };
     std::string window_title = PSX_WINDOW_TITLE;
     uint16_t   debug_port    = (uint16_t)DEFAULT_DEBUG_PORT;
     std::string game_name;
@@ -19594,6 +19609,8 @@ int main(int argc, char** argv) {
             g_route_disc_serials = gc.disc_serials;
             g_route_disc_netplay_fps = gc.netplay_required_disc_fps;
             g_program_discs = gc.program_discs;
+            g_program_exes = gc.program_exes;
+            g_set_name = gc.set_name;
             game_discs = PSXRecompV4::disc_roster_program_subset(
                 g_disc_metadata_roster, g_program_discs);
             if (!g_program_discs.empty())
@@ -20374,12 +20391,12 @@ int main(int argc, char** argv) {
          * every launch. `path` alone worked before the index existed and must
          * keep working -- a new field may add a way to choose a disc, it may
          * not take away the old one. */
-        if (!game_discs.empty() && us.has_disc_index)
+        if (!launcher_discs().empty() && us.has_disc_index)
             selected_disc_index =
-                std::min(std::max(us.disc_index, 1), (int)game_discs.size());
-        if (!disc_override_path && game_discs.size() > 1) {
+                std::min(std::max(us.disc_index, 1), (int)launcher_discs().size());
+        if (!disc_override_path && launcher_discs().size() > 1) {
             if (us.has_disc_index) {
-                const auto sel = resolve_selected_disc(game_discs,
+                const auto sel = resolve_selected_disc(launcher_discs(),
                                                        selected_disc_index,
                                                        resolved_disc);
                 /* Never normalize an empty path -- fs::absolute("") is the
@@ -20391,7 +20408,7 @@ int main(int argc, char** argv) {
                  * row and a later save writes a consistent pair. An unknown
                  * path (the player browsed to something off-roster) leaves the
                  * default; it is not evidence for any disc. */
-                const int idx = roster_index_for_disc(game_discs, resolved_disc);
+                const int idx = roster_index_for_disc(launcher_discs(), resolved_disc);
                 if (idx >= 0) selected_disc_index = idx + 1;
             }
         }
@@ -21222,9 +21239,9 @@ int main(int argc, char** argv) {
              * source of that string beats two. */
             std::vector<std::string> rui_disc_paths;
             std::vector<RecompLauncherCDisc> rui_discs;
-            if (game_discs.size() > 1) {
-                rui_disc_paths.reserve(game_discs.size());
-                for (const auto& d : game_discs)
+            if (launcher_discs().size() > 1) {
+                rui_disc_paths.reserve(launcher_discs().size());
+                for (const auto& d : launcher_discs())
                     rui_disc_paths.push_back(
                         normalize_disc_path_for_launch(d).string());
                 rui_discs.reserve(rui_disc_paths.size());
@@ -21233,10 +21250,13 @@ int main(int argc, char** argv) {
                         (int)i + 1, nullptr, rui_disc_paths[i].c_str()});
             }
 
+            /* A program of a set shows the set's title. */
+            const std::string& launcher_name =
+                (!g_program_exes.empty() && !g_set_name.empty()) ? g_set_name : game_name;
             RecompLauncherCGameInfo gi{};
             ae_fill_psx_launcher_game_info(
                 &gi,
-                game_name.empty() ? nullptr : game_name.c_str(),
+                launcher_name.empty() ? nullptr : launcher_name.c_str(),
                 rui_region.empty() ? nullptr : rui_region.c_str(),
                 game_players,
                 ws_offered,
@@ -21401,7 +21421,7 @@ int main(int argc, char** argv) {
                  * launcher sees it as an ordinary settings row. Written for
                  * multi-disc titles only -- a single-disc game has nothing to
                  * select and should not grow a meaningless key. */
-                if (lr == 0 && game_discs.size() > 1 && ls.disc_index > 0) {
+                if (lr == 0 && launcher_discs().size() > 1 && ls.disc_index > 0) {
                     selected_disc_index = ls.disc_index;
                     seed.disc_index = ls.disc_index;
                     seed.has_disc_index = true;
@@ -22059,6 +22079,38 @@ int main(int argc, char** argv) {
 
     std::string bios_path_str    = resolved_bios.string();
     std::string memcard_dir_str  = memcard_dir.string();
+    /* program_set_handoff: a program of a set that names its programs boots
+     * only its own discs. When the chosen disc is another program's, that
+     * program starts in this one's place, straight into the game with the
+     * same disc; the player's launcher choices are already in the shared
+     * settings.toml. Otherwise the chosen disc's set position becomes this
+     * build's own disc number, which is what the rest of the start counts. */
+    if (!g_program_exes.empty()) {
+        const int position = PSXRecompV4::disc_roster_index(
+            g_disc_metadata_roster, resolved_disc) + 1;
+        if (position >= 1 &&
+            !PSXRecompV4::disc_roster_program_owns(g_program_discs, position)) {
+            const std::string& program = g_program_exes[(size_t)position - 1];
+            const unsigned handoff_messages = s_player_message_seq;
+            const std::string disc = normalize_disc_path_for_launch(resolved_disc).string();
+            std::fprintf(stdout, "psxrecomp: set disc %d belongs to %s; starting it\n",
+                         position, program.c_str());
+            psx_crash_trace_set_exit_origin("set_program_handoff");
+            if (overlay_init_thread.joinable()) overlay_init_thread.join();
+            SDL_Quit();
+            const char* extra[3] = {"--no-launcher", "--disc", disc.c_str()};
+            psx_relaunch_program_with(program.c_str(), g_main_argc, g_main_argv, extra, 3);
+            /* Returns only when that program could not start. */
+            const std::string detail = "Disc " + std::to_string(position) +
+                " is played by " + program + ", which is not in this folder "
+                "or could not start.";
+            launcher_warning("Could not start this disc", detail.c_str());
+            return refuse_start("set_program_missing", "Could not start this disc",
+                                detail.c_str(), handoff_messages);
+        }
+        const int own = roster_index_for_disc(game_discs, resolved_disc);
+        if (own >= 0) selected_disc_index = own + 1;
+    }
     if (!g_program_discs.empty() &&
         psx_program_set_lock_acquire(memcard_dir_str.c_str()) == 0) {
         const unsigned lock_messages = s_player_message_seq;

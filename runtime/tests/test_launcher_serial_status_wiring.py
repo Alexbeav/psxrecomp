@@ -118,7 +118,8 @@ expected = MAIN[MAIN.index("static std::string expected_serial_for_disc("):]
 expected = expected[: expected.index("\n}\n")]
 assert re.search(
     r"return PSXRecompV4::disc_roster_expected_serial\(\s*"
-    r"g_disc_metadata_roster, g_route_disc_serials, g_program_discs, disc, fallback\);",
+    r"g_disc_metadata_roster, g_route_disc_serials,\s*"
+    r"g_program_exes\.empty\(\) \? g_program_discs : every_disc, disc, fallback\);",
     expected,
 )
 assert re.search(

@@ -1077,6 +1077,14 @@ struct GameConfig {
     // Optional 1-based positions of this build's program in the full set.
     // Empty retains every-disc behavior; reject duplicates/out-of-range values.
     std::vector<int> program_discs;
+    // Optional, with program_discs: the exe name (no extension) of the program
+    // that boots each disc of the set, parallel to `discs`. When present the
+    // launcher lists every disc of the set, and a disc another program boots
+    // starts that program, from the same folder.
+    std::vector<std::string> program_exes;
+    // Optional, with program_exes: the set's title, shown by the launcher in
+    // place of this program's own name.
+    std::string set_name;
 
 
     // Optional expected disc identity, for the launcher's "Disc verified" badge.

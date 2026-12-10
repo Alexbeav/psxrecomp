@@ -528,26 +528,40 @@ def _surgeon(text: str):
     return update_disc_set, update_disc_set.TomlSurgeon(text)
 
 
-def program_config_text(text: str, set_discs: List[str], set_serials: List[str], positions: List[int]) -> str:
+def program_config_text(text: str, set_discs: List[str], set_serials: List[str], positions: List[int],
+                        program_exes: Optional[List[str]] = None, set_name: str = "") -> str:
     """A program's game.toml turned into its config in the set's folder: the
     whole set in `discs` and `disc_serials`, the program's own discs in
-    `program_discs`. Every other line is kept as it is."""
+    `program_discs`, and, when given, the exe that boots each disc of the set
+    in `program_exes` and the set's title in `set_name` (the launcher then
+    lists every disc and starts the program that boots the chosen one).
+    Every other line is kept as it is."""
     tools, surgeon = _surgeon(text)
     lo, _ = surgeon._section_bounds("game")
     if lo < 0:
         raise SetError("the program's game.toml has no [game] table")
     surgeon.drop("game", "disc")
     surgeon.drop("game", "program_discs")
+    surgeon.drop("game", "program_exes")
+    surgeon.drop("game", "set_name")
     surgeon.replace("game", "discs", tools.render_array("discs", list(set_discs)), anchor_after="exe")
     surgeon.replace("game", "disc_serials", tools.render_array("disc_serials", list(set_serials)),
                     anchor_after="discs")
     surgeon.replace("game", "program_discs",
                     ["program_discs = [" + ", ".join(str(int(p)) for p in positions) + "]"],
                     anchor_after="disc_serials")
+    if program_exes:
+        surgeon.replace("game", "program_exes", tools.render_array("program_exes", list(program_exes)),
+                        anchor_after="program_discs")
+        if set_name:
+            surgeon.replace("game", "set_name", ["set_name = " + json.dumps(set_name, ensure_ascii=False)],
+                            anchor_after="program_exes")
     out = surgeon.text()
     game = parse_toml_subset(out).get("game") or {}
     if (game.get("discs") != list(set_discs) or game.get("disc_serials") != list(set_serials)
-            or game.get("program_discs") != [int(p) for p in positions]):
+            or game.get("program_discs") != [int(p) for p in positions]
+            or (program_exes and game.get("program_exes") != list(program_exes))
+            or (program_exes and set_name and game.get("set_name") != set_name)):
         raise SetError("cannot write the set into the program's config; review its game.toml")
     return out
 
@@ -695,6 +709,7 @@ def join_products(spec: Dict[str, Any], products: Dict[str, Path], out: Path, *,
             raise Disagreement([{"path": relative, "sha256": {first: written[relative], name: digest}}])
 
     per_program = []
+    program_exes = [program_of_disc(spec, n)["exe_name"] for n in range(1, len(spec["serials"]) + 1)]
     for program in spec["programs"]:
         name, folder = program["program"], folders[program["program"]]
         config_source = folder / "game.toml"
@@ -703,7 +718,8 @@ def join_products(spec: Dict[str, Any], products: Dict[str, Path], out: Path, *,
         config = out / (program["exe_name"] + ".game.toml")
         config.write_bytes(program_config_text(config_source.read_text(encoding="utf-8-sig"),
                                                [str(p) for p in set_discs], spec["serials"],
-                                               program["positions"]).encode("utf-8"))
+                                               program["positions"], program_exes,
+                                               spec["title"]).encode("utf-8"))
         per_program.append({"program": name, "config": config.name, "serials": program["serials"],
                             "program_discs": program["positions"], "shortcut": program["shortcut"]})
 

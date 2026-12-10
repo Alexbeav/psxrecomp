@@ -146,6 +146,11 @@ void psx_relaunch_self(int argc, char** argv);
  * the menu relaunches with "--launcher" to return to the launcher, and with
  * "--no-launcher --disc <current disc>" to restart straight into the game. */
 void psx_relaunch_self_with(int argc, char** argv, const char* const* extra, int extra_n);
+/* The same, but starts another program of a multi-program set: the exe named
+ * `program` (a file name without extension) in this exe's folder. Returns
+ * only on failure, including when that exe does not exist. */
+void psx_relaunch_program_with(const char* program, int argc, char** argv,
+                               const char* const* extra, int extra_n);
 /* Windows command-line quoting for one argument (CommandLineToArgvW rules);
  * returns the quoted length, writing at most cap-1 chars plus NUL to out
  * (out may be NULL to measure). Portable, for tests. */

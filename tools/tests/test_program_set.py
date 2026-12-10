@@ -362,6 +362,9 @@ class Join(unittest.TestCase):
                 self.assertEqual(game["discs"], [str(d) for d in discs])
                 self.assertEqual(game["disc_serials"], ["SLUS-00748", "SLUS-00756"])
                 self.assertEqual(game["program_discs"], positions)
+                # the exe that boots each disc, and the set's title for the launcher
+                self.assertEqual(game["program_exes"], ["Resident_Evil_2_Leon", "Resident_Evil_2_Claire"])
+                self.assertEqual(game["set_name"], spec["title"])
                 self.assertNotIn("disc", game)
                 self.assertEqual(game["name"], f"Resident Evil 2 ({who})")
                 self.assertIn("overlay_cache = true   # kept as written", text)

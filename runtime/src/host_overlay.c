@@ -253,6 +253,10 @@ char* psx_win_cmdline_join(int argc, const char* const* argv) {
     return out;
 }
 
+/* Set only for the length of psx_relaunch_program_with: the exe name (no
+ * extension) that replaces this exe's own name in the relaunch. */
+static const char* s_relaunch_program = NULL;
+
 #if defined(_WIN32)
 #include <stdio.h>
 #include <windows.h>
@@ -317,6 +321,31 @@ void psx_relaunch_self_with(int argc, char** argv, const char* const* extra, int
         if (!got || cap >= 32768) { free(exe); exe = NULL; break; }
         cap *= 2;
     }
+    if (exe && s_relaunch_program) {
+        /* Another program of the set: same folder, its own exe name. */
+        wchar_t* name = utf8_to_wide(s_relaunch_program);
+        wchar_t* cut = wcsrchr(exe, L'\\');
+        wchar_t* other = NULL;
+        if (!cut) cut = wcsrchr(exe, L'/');
+        if (name && cut) {
+            const size_t dir = (size_t)(cut - exe) + 1;
+            const size_t n = dir + wcslen(name) + 5;
+            other = (wchar_t*)malloc(sizeof(wchar_t) * n);
+            if (other) {
+                memcpy(other, exe, sizeof(wchar_t) * dir);
+                other[dir] = 0;
+                wcscat(other, name);
+                wcscat(other, L".exe");
+            }
+        }
+        free(name);
+        free(exe);
+        exe = other;
+        if (exe && GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) {
+            free(exe);
+            exe = NULL;
+        }
+    }
     if (wline && exe) {
         memset(&si, 0, sizeof(si));
         si.cb = sizeof(si);
@@ -380,8 +409,38 @@ void psx_relaunch_self_with(int argc, char** argv, const char* const* extra, int
         for (i = 0; i < argc; ++i) av[i] = argv[i];
         for (i = 0; i < extra_n; ++i) av[argc + i] = (char*)extra[i];
     }
+    if (s_relaunch_program) {
+        /* Another program of the set: same folder, its own exe name. */
+        char other[4096];
+        const char* self = path[0] ? path : argv[0];
+        const char* cut = strrchr(self, '/');
+        const size_t dir = cut ? (size_t)(cut - self) + 1 : 0;
+        if (dir + strlen(s_relaunch_program) + 1 > sizeof(other) ||
+            strchr(s_relaunch_program, '/')) {
+            if (av != argv) free(av);
+            return;
+        }
+        memcpy(other, self, dir);
+        strcpy(other + dir, s_relaunch_program);
+        if (access(other, X_OK) != 0) {
+            if (av != argv) free(av);
+            return;
+        }
+        fflush(NULL);
+        execv(other, av);
+        if (av != argv) free(av);
+        return;
+    }
     fflush(NULL);
     execv(path[0] ? path : argv[0], av);
     if (av != argv) free(av);
 }
 #endif
+
+void psx_relaunch_program_with(const char* program, int argc, char** argv,
+                               const char* const* extra, int extra_n) {
+    if (!program || !program[0]) return;
+    s_relaunch_program = program;
+    psx_relaunch_self_with(argc, argv, extra, extra_n);
+    s_relaunch_program = NULL;
+}
