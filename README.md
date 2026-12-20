@@ -3,10 +3,6 @@
 For the verified Tekken 3 TAS, follow the [clean-clone setup and replay guide](tools/tasreplays/README.md).
 It builds from your USA disc and SCPH1001 BIOS, then verifies the original TAS through the 8.80-second victory.
 
-<p align="center">
-  <img src="docs/assets/psxrecomp-logo.png" alt="PSXRecomp" width="640">
-</p>
-
 # PSXRecomp
 
 > ℹ️ **Note from mstan:** This repo and I are now part of [RetroPortingToolkit](https://retroportingtoolkit.com/). I remain a primary maintainer of psxrecomp alongside the team. [More info](https://1379.tech/forming-a-collective-retro-porting-toolkit/).
@@ -32,33 +28,6 @@ netplay**. The host chooses the shared options. Unified camera is the
 default; independent online views and local side-by-side views are
 experimental. **The X4 co-op mod remains an alpha playtest**, independently
 of the framework's beta status, and requires OpenGL and a fresh boot.
-
-<p align="center">
-  <a href="https://github.com/mstan/MegaManX4Recomp"><img src="docs/assets/games/mega-man-x4-coop.png" alt="X and Zero together at the Jungle waterfall, with separate lifebars" width="800"></a>
-  <br><sub><b>Mega Man X4 — X + Zero Co-op.</b> Local play and online rooms from the launcher.</sub>
-</p>
-
-<details>
-<summary>See the online and LAN launcher</summary>
-
-<img src="docs/assets/games/mega-man-x4-netplay.png" alt="Mega Man X4 launcher offering LAN / Direct IP and Online Netplay" width="800">
-
-</details>
-
-## More of the PlayStation world
-
-<table>
-  <tr>
-    <td width="33%"><img src="docs/assets/games/tomba.png" alt="Tomba!" width="100%"><br><sub><b>Tomba!</b></sub></td>
-    <td width="33%"><img src="docs/assets/games/tomba-2.png" alt="Tomba! 2" width="100%"><br><sub><b>Tomba! 2</b></sub></td>
-    <td width="33%"><img src="docs/assets/games/ape-escape.png" alt="Ape Escape" width="100%"><br><sub><b>Ape Escape</b></sub></td>
-  </tr>
-  <tr>
-    <td><img src="docs/assets/games/mega-man-x4.png" alt="Mega Man X4" width="100%"><br><sub><b>Mega Man X4</b></sub></td>
-    <td><img src="docs/assets/games/mega-man-x5.png" alt="Mega Man X5" width="100%"><br><sub><b>Mega Man X5</b></sub></td>
-    <td><img src="docs/assets/games/mega-man-x6.png" alt="Mega Man X6" width="100%"><br><sub><b>Mega Man X6</b></sub></td>
-  </tr>
-</table>
 
 Background on the original prototype:
 [I Built a PS1 Static Recompiler With No Prior Experience (and Claude Code)](https://1379.tech/i-built-a-ps1-static-recompiler-with-no-prior-experience-and-claude-code/)
@@ -89,11 +58,6 @@ and testing limits; source projects do not all provide finished downloads.
 | *Xenogears — community* | [xenogears-recomp](https://github.com/OpokXeno/xenogears-recomp) | Independent development project; also contributed widescreen cull-site work upstream. |
 | *Gran Turismo 2 (Arcade Mode) — community* | [GranTurismo2Recomp](https://github.com/VuloB1/GranTurismo2Recomp) | Early: menus through a race. Experimental 16:9, analog pad, optional PGXP; no release builds yet. |
 | *Gran Turismo 2 (Simulation Mode) — community* | [GranTurismo2SimRecomp](https://github.com/VuloB1/GranTurismo2SimRecomp) | Separate Simulation-disc program. Builds; not yet tested in play. |
-
-<p align="center">
-  <img src="docs/assets/games/final-bout-ultrawide.png" alt="Dragon Ball GT Final Bout combat with additional stage scenery and edge-positioned HUD" width="800">
-  <br><sub><b>Dragon Ball GT: Final Bout</b> — adaptive combat framing.</sub>
-</p>
 
 Each game supplies its own disc identity and controls. This repository also
 builds a standalone BIOS runtime for OpenBIOS or a compatible retail BIOS;
@@ -330,21 +294,6 @@ rendering code.
 It works on both 3D and 2D engines. 2D is the harder case: a sprite engine has
 no camera to widen, so the background tile ring, streamer and packet budget all
 have to be widened in step with the renderer.
-
-<table>
-  <tr><td><img src="docs/assets/widescreen/mmx6-16x9.png" alt="Mega Man X6 at 16:9" width="100%"></td></tr>
-  <tr><td align="center"><sub><b>Mega Man X6 — 16:9.</b> A 2D sprite engine widened: more stage either side, no stretching.</sub></td></tr>
-</table>
-
-<table>
-  <tr><td><img src="docs/assets/widescreen/ape-escape-21x9.png" alt="Ape Escape at 21:9" width="100%"></td></tr>
-  <tr><td align="center"><sub><b>Ape Escape — 21:9.</b> A wider 3D frustum, not a zoomed one.</sub></td></tr>
-</table>
-
-<table>
-  <tr><td><img src="docs/assets/widescreen/tomba-2-adaptive.png" alt="Tomba! 2 adaptive widescreen" width="100%"></td></tr>
-  <tr><td align="center"><sub><b>Tomba! 2 — adaptive.</b> The view tracks the window, up to an ultrawide cap.</sub></td></tr>
-</table>
 
 See [`docs/WIDESCREEN.md`](docs/WIDESCREEN.md) for the per-game configuration.
 
