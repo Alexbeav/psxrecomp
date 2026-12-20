@@ -358,6 +358,24 @@ function(psxrecomp_check_all_tests_registered)
         endif()
     endforeach()
 
+    # A shipped source package (the developer build files above are absent) is
+    # configured on a player's machine by the setup wizard. There an orphan is
+    # almost always a test file left behind by an older kit unpacked into the
+    # same folder (psxrecomp#978: v0.1.4 over v0.1.1 left 13), and the player
+    # cannot fix registration. Warn instead of stopping the emitter build; a
+    # developer checkout still fails.
+    if(_orphans AND _dev_missing)
+        list(JOIN _orphans "\n    " _pretty)
+        message(WARNING
+            "Test file(s) present on disk but registered nowhere:\n"
+            "    ${_pretty}\n\n"
+            "This is a source package, so they are most likely left over from "
+            "an older version unpacked into the same folder. They are ignored. "
+            "Delete them, or unpack this version into an empty folder, to "
+            "silence this warning.")
+        set(_orphans "")
+    endif()
+
     if(_orphans)
         list(JOIN _orphans "\n    " _pretty)
         message(FATAL_ERROR
