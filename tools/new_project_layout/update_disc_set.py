@@ -25,11 +25,12 @@ wizard can record every disc a player owns and none of them reach the roster.
 Refuses to write when verify_disc_set.py rejects the set: a set that is not one
 program is a mistake to surface, not a config to record.
 
-Under RecompLauncher (RECOMPLAUNCHER_DATA set), or with --user-toml, those
-keys are written to the player's own file instead ({data}/game.user.toml,
-tools/game_user_toml.py), which every reader layers over game.toml: a release
-replaces game.toml and would otherwise drop the player's discs. game.toml is
-then left as shipped.
+Under RecompLauncher (RECOMPLAUNCHER_DATA set) those keys are written to the
+player's own file instead ({data}/game.user.toml, tools/game_user_toml.py), which
+every reader layers over game.toml: a release replaces game.toml and would
+otherwise drop the player's discs. game.toml is then left as shipped. A set of
+programs (set.toml) is still recorded in its set.toml: the launcher manifest does
+not take such a set yet, and its setup asks for every disc again.
 
 Usage:
   python3 update_disc_set.py --game-toml game.toml disc1.cue disc2.cue disc3.cue
@@ -231,12 +232,8 @@ def main() -> int:
                     help="keep disc_probe*.json / disc_set.json here. Omitted, "
                          "they are written to a temp dir and discarded -- the "
                          "default must not dirty the project.")
-    ap.add_argument("--user-toml", default="",
-                    help="write the discs to this player file instead of game.toml "
-                         "(default under RecompLauncher: {data}/game.user.toml)")
     args = ap.parse_args()
-    user_toml = (Path(args.user_toml).expanduser() if args.user_toml
-                 else user_toml_path())
+    user_toml = user_toml_path()
 
     game_toml = Path(args.game_toml).expanduser()
     if not game_toml.is_file():
