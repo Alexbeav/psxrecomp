@@ -19775,7 +19775,8 @@ static const char kCliUsage[] =
     "Start:\n"
     "  --disc <path>             mount this disc image (.cue/.bin/.chd/.iso)\n"
     "  --disc1 .. --disc8 <path> the image for that disc of a multi-disc set\n"
-    "                            (also --discN=<path>); replaces game.toml's\n"
+    "                            (also --discN=<path>); replaces game.toml's;\n"
+    "                            --disc beside them picks the one to start\n"
     "  --bios <path>             use this BIOS image instead of the remembered one\n"
     "  --game <toml>             load this game config instead of the bundled one\n"
     "  --launcher                show the launcher (wins over skip_launcher)\n"
@@ -21109,8 +21110,11 @@ int main(int argc, char** argv) {
         }
     }
     /* --disc1 without a set to choose from is the disc to start, as --disc
-     * is; with a set, the disc picked last (settings.toml) still starts. */
-    if (!disc_override_path && !cli_numbered_discs[0].empty() && game_discs.size() <= 1)
+     * is; with a set, the disc picked last (settings.toml) still starts, or
+     * the one --disc names: the in-game restart adds --disc to these. The
+     * whole set counts, not only the discs this program boots. */
+    if (!disc_override_path && !cli_numbered_discs[0].empty() &&
+        g_disc_metadata_roster.size() <= 1)
         disc_override_path = cli_numbered_discs[0].c_str();
 #if defined(RECOMP_LAUNCHER)
     launcher_boot_timing_mark("host:game_config_done");
