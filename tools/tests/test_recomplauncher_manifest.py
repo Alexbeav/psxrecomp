@@ -130,6 +130,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(bios, {
             'id': 'bios', 'role': 'other',
             'label': 'Your PlayStation BIOS dump (SCPH5552)',
+            'help': "This game can't run without the BIOS from a PlayStation. "
+                    "Dump it from your own console.",
             'formats': [{'type': 'file', 'extensions': ['bin']}]})
         self.assertEqual(m['prepare']['args'], ['--prepare', '--disc', '{input:game}',
                                                 '--bios', '{input:bios}'])
