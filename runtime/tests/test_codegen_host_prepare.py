@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The setup host's --prepare: when it builds, and when the game is already built.
+"""The setup host's --prepare: when it builds, when the game is already built, and
+which disc of a set it asks for.
 
 Builds the real host into a stand-in setup program with a made-up BIOS image as
 the pinned one. The project's CLI is a stand-in that records its arguments and
@@ -48,6 +49,30 @@ with open(os.environ["PREPARE_CLI_OUT"], "a", encoding="utf-8") as f:
     f.write("\\n".join(sys.argv[1:]) + "\\n")
 sys.exit(1)
 """
+
+
+def missing_discs(tmp: Path, host_exe: Path, disc: Path) -> int:
+    """A two-disc game: the input id the launcher gets for a disc that is missing."""
+    project = tmp / "set"
+    make_project(project, "psxrecomp")
+    (project / "game.toml").write_text('[game]\ndiscs = ["disc/1.cue", "disc/2.cue"]\n', encoding="utf-8")
+    (project / "VERSION").write_text("1.0\n", encoding="utf-8")
+    exe = project / host_exe.name
+    shutil.copy2(host_exe, exe)
+    env = host_environment(tmp / "sandbox set")
+    env["PSXRECOMP_PROJECT_ROOT"] = str(project)
+    failures = 0
+    for args, asked in (([], "disc1"), (["--disc1=", "--disc2=%s" % disc], "disc1"),
+                        (["--disc2=%s" % disc], "disc1"), (["--disc1=%s" % disc], "disc2")):
+        run = subprocess.run([str(exe), "--prepare"] + args, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", env=env, cwd=str(project), timeout=120)
+        ok = run.returncode == 2 and ("wrong-input %s " % asked) in run.stdout
+        print("%s: a two-disc game with %s asks for %s"
+              % ("ok" if ok else "FAIL", [a.split("=")[0] for a in args] or "no disc", asked))
+        if not ok:
+            print("  exit %d\n%s\n%s" % (run.returncode, run.stdout[-800:], run.stderr[-800:]))
+            failures += 1
+    return failures
 
 
 def main() -> int:
@@ -129,6 +154,7 @@ def main() -> int:
                 print("  exit %d, cli %r\n%s\n%s"
                       % (run.returncode, cli, run.stdout[-800:], run.stderr[-800:]))
                 failures += 1
+        failures += missing_discs(tmp, host_exe, disc)
         if failures:
             return 1
     print("PASS: --prepare builds when it has to")

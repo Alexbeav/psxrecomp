@@ -6516,7 +6516,7 @@ static void host_prepare_or_return(const PsxrecompCodegenHostConfig* cfg,
     char bios_abs[1100], out[1300], err[1024], msg[1600], id[16];
     char self[1100];
     static char stamp[8192];
-    int d;
+    int d, given = 0;
 
     g_prepare_headless = 1;
     if (disc_count > PSX_HOST_MAX_DISCS) {
@@ -6555,14 +6555,18 @@ static void host_prepare_or_return(const PsxrecompCodegenHostConfig* cfg,
             discs[disc_count++] = "";
     }
 
-    /* No disc: a game built for this release is set up; otherwise the disc
-     * is what is missing. */
-    if (disc_count < 1 || !discs[0][0]) {
+    /* No disc at all: a game built for this release is set up; otherwise the
+     * disc is what is missing. A set with some of its discs given asks for the
+     * missing one below. */
+    for (d = 0; d < disc_count; ++d)
+        given += discs[d][0] != '\0';
+    if (!given) {
         if (host_prepare_stamp_text(stamp, sizeof(stamp), NULL, 0) &&
             host_prepare_stamp_matches(stamp, 1) &&
             !psxrecomp_codegen_host_sources_missing(cfg) && path_is_file(g_exe_path))
             host_prepare_already_built();
-        host_prepare_wrong_input("game", "Choose your disc image to build the game.");
+        host_prepare_disc_id(id, sizeof(id), 0, host_shipped_disc_count());
+        host_prepare_wrong_input(id, "Choose your disc image to build the game.");
     }
     for (d = 0; d < disc_count; ++d) {
         host_prepare_disc_id(id, sizeof(id), d, disc_count);
