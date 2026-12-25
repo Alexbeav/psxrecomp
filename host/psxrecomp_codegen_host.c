@@ -1776,6 +1776,17 @@ static int bios_backends_missing(void) {
     return !generated_has_bios_backend(gen);
 }
 
+/* The retail BIOS this build pins has its code generated (or none is pinned).
+ * 0 in a game that was built on OpenBIOS alone. */
+static int retail_bios_backend_present(void) {
+    const char* stem = setup_retail_bios_stem();
+    char framework[1100], gen[1200];
+    return !stem[0] ||
+           (join_path(framework, sizeof(framework), g_project_root, PSX_SETUP_FRAMEWORK_REL) &&
+            join_path(gen, sizeof(gen), framework, "generated") &&
+            generated_bios_backend_linkable(gen, stem));
+}
+
 int psxrecomp_codegen_host_sources_missing(
     const PsxrecompCodegenHostConfig* cfg) {
     if (!cfg || !cfg->cmake_target || !cfg->exe_basename)
@@ -6332,8 +6343,8 @@ static int host_prepare_stamp_path(char* out, size_t cap) {
 
 /* "<project VERSION>|<disc>[|<disc>...]"; with discs == NULL only
  * "<project VERSION>|". The VERSION file comes with each release, so a new
- * release builds again. 0 when neither VERSION nor a configured version is
- * known. */
+ * release builds again. Without a version the text starts with "|", which
+ * host_prepare_stamp_matches never takes for built. 0 when it does not fit. */
 static int host_prepare_stamp_text(char* out, size_t cap, const char* const* discs,
                                    int disc_count) {
     char path[1200], version[200];
@@ -6346,8 +6357,6 @@ static int host_prepare_stamp_text(char* out, size_t cap, const char* const* dis
     if (!version[0])
         snprintf(version, sizeof(version), "%s", PSX_GAME_VERSION);
 #endif
-    if (!version[0])
-        return 0;
     snprintf(out, cap, "%s|", version);
     o = strlen(out);
     for (d = 0; discs && d < disc_count; ++d) {
@@ -6359,11 +6368,15 @@ static int host_prepare_stamp_text(char* out, size_t cap, const char* const* dis
     return 1;
 }
 
-/* The stamp on disk is `want` (or, with release_only, starts with it). */
+/* The stamp on disk is `want` (or, with release_only, starts with it). Never
+ * without a version: one release cannot be told from the next then, so a
+ * project with no VERSION file is built each time. */
 static int host_prepare_stamp_matches(const char* want, int release_only) {
     char path[1300], have[8192];
     size_t n;
     FILE* f;
+    if (want[0] == '|')
+        return 0;
     if (!host_prepare_stamp_path(path, sizeof(path)) || !(f = fopen(path, "rb")))
         return 0;
     n = fread(have, 1, sizeof(have) - 1, f);
@@ -6558,15 +6571,16 @@ static void host_prepare_or_return(const PsxrecompCodegenHostConfig* cfg,
     }
 
     if (!host_prepare_stamp_text(stamp, sizeof(stamp), set_paths, disc_count))
-        host_prepare_fail(2, "The game's VERSION file was not found next to "
-                             "this program, or a disc path is too long.");
+        host_prepare_fail(2, "The path of a disc image is too long.");
 
     if (bios_abs[0])
         host_persist_setup(NULL, NULL, bios_abs);
 
     /* Built for this release from these discs already. A BIOS given now is
-     * still handed to the game beside it. */
+     * still handed to the game beside it; a game built on OpenBIOS alone has
+     * no code for that BIOS and is built again. */
     if (host_prepare_stamp_matches(stamp, 0) &&
+        (!bios_abs[0] || retail_bios_backend_present()) &&
         !psxrecomp_codegen_host_sources_missing(cfg) && path_is_file(g_exe_path)) {
         if (bios_abs[0])
             persist_relaunch_sidecars(g_exe_path, disc_count > 1 ? NULL : disc_abs);
