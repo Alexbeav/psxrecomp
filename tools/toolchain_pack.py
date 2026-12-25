@@ -768,7 +768,11 @@ def resolve_embedded_bin(project_root: Path) -> Optional[Path]:
 
 
 def env_toolchain_roots() -> list[Path]:
+    """Packs named by an override variable. None under RecompLauncher
+    (launcher_cache_root): the game's own folders hold the pack there."""
     out: list[Path] = []
+    if launcher_cache_root() is not None:
+        return out
     for key in ("RETCOMM_TOOLCHAIN_DIR", "PSXRECOMP_TOOLCHAIN_DIR", "TOOLCHAIN_DIR",
                 "BPE_TOOLCHAIN_DIR"):
         raw = os.environ.get(key)

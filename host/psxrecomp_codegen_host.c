@@ -932,7 +932,28 @@ static int resolve_toolchain_stamp(char* out, size_t cap) {
     return 0;
 }
 
+/* Under RecompLauncher the tools come from the game's own folders, so a pack
+ * the player's environment names elsewhere is not used, here or by the
+ * programs this one starts. Once: later these variables hold our own pack. */
+static void drop_outside_toolchain_env(void) {
+    static const char* const keys[] = {
+        "RETCOMM_TOOLCHAIN_DIR", "PSXRECOMP_TOOLCHAIN_DIR", "TOOLCHAIN_DIR",
+        "BPE_TOOLCHAIN_DIR", "RETCOMM_PYTHON", NULL};
+    static int done = 0;
+    if (done || !psx_launcher_data())
+        return;
+    done = 1;
+    for (int i = 0; keys[i]; ++i) {
+#if defined(_WIN32)
+        _putenv_s(keys[i], "");
+#else
+        unsetenv(keys[i]);
+#endif
+    }
+}
+
 static int resolve_toolchain_bin(char* out, size_t cap) {
+    drop_outside_toolchain_env();
     /* Fresh ensure-toolchain result (bin directory). */
     if (g_cli_toolchain_bin[0]) {
         char resolved[1400];
@@ -1280,6 +1301,7 @@ static int claim_for_rename(const char* path) {
 static void activate_toolchain_path(void) {
     char pack_root[1400];
     g_toolchain_bin[0] = '\0';
+    drop_outside_toolchain_env();
 #if !defined(_WIN32)
     /* A cached portable pack must not shadow Linux/macOS native tools. */
     return;
