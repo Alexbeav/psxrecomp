@@ -1755,6 +1755,17 @@ static int bios_backends_missing(void) {
     return !generated_has_bios_backend(gen);
 }
 
+/* The retail BIOS this build pins has its code generated (or none is pinned).
+ * 0 in a game that was built on OpenBIOS alone. */
+static int retail_bios_backend_present(void) {
+    const char* stem = setup_retail_bios_stem();
+    char framework[1100], gen[1200];
+    return !stem[0] ||
+           (join_path(framework, sizeof(framework), g_project_root, PSX_SETUP_FRAMEWORK_REL) &&
+            join_path(gen, sizeof(gen), framework, "generated") &&
+            generated_bios_backend_linkable(gen, stem));
+}
+
 int psxrecomp_codegen_host_sources_missing(
     const PsxrecompCodegenHostConfig* cfg) {
     if (!cfg || !cfg->cmake_target || !cfg->exe_basename)
@@ -6432,8 +6443,10 @@ static void host_prepare_or_return(const PsxrecompCodegenHostConfig* cfg,
         host_persist_setup(NULL, NULL, bios_abs);
 
     /* Built for this release from these discs already. A BIOS given now is
-     * still handed to the game beside it. */
+     * still handed to the game beside it; a game built on OpenBIOS alone has
+     * no code for that BIOS and is built again. */
     if (host_prepare_stamp_matches(stamp, 0) &&
+        (!bios_abs[0] || retail_bios_backend_present()) &&
         !psxrecomp_codegen_host_sources_missing(cfg) && path_is_file(g_exe_path)) {
         if (bios_abs[0])
             persist_relaunch_sidecars(g_exe_path, disc_count > 1 ? NULL : disc_abs);

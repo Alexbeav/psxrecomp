@@ -3936,6 +3936,11 @@ add_executable(sio_nymashock_dualshock_test tests/test_sio_nymashock_dualshock.c
         # not "Passed".
         set_tests_properties(codegen_host_handover_launcher_test PROPERTIES
                  SKIP_RETURN_CODE 77)
+        add_test(NAME codegen_host_prepare_test
+                 COMMAND ${Python3_EXECUTABLE} -B
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_codegen_host_prepare.py)
+        set_tests_properties(codegen_host_prepare_test PROPERTIES
+                 SKIP_RETURN_CODE 77)
         # PS1B-410: with PSXRECOMP_TOOLCHAIN_READONLY=1 neither the setup host
         # nor the CLI changes a toolchain pack or a pointer to one. The test
         # works on a made-up cache in its own closed environment.
