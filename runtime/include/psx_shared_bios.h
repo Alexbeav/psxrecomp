@@ -1,5 +1,6 @@
 /* psx_shared_bios.h -- the one per-user folder where every PS1 port keeps the
- * player's retail BIOS dump (PS1B-677, amendment A1).
+ * player's retail BIOS dump (PS1B-677, amendment A1). Under RecompLauncher
+ * each game has its own folder instead, see below.
  *
  * bios.cfg is per title, so a player who owns fifty ports picked the same
  * BIOS fifty times. A port now looks here before it asks, and a pick in any
@@ -10,6 +11,9 @@
  * path to it, so moving or deleting the original does not break every port.
  * Ports pinned to different images find their own file by name and CRC.
  *
+ *   RECOMPLAUNCHER_DATA, when set       <data>/bios: under RecompLauncher a
+ *                                       game reads and writes only in its
+ *                                       own folders (psx_launcher_data.h)
  *   PSXRECOMP_BIOS_DIR, when set        (tests, portable installs)
  *   Windows: %LOCALAPPDATA%\psxrecomp\bios
  *   elsewhere: $XDG_DATA_HOME/psxrecomp/bios, else ~/.local/share/psxrecomp/bios
@@ -23,6 +27,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "psx_launcher_data.h"
 
 #if defined(_WIN32)
 #define PSX_SHARED_BIOS_SEP "\\"
@@ -38,6 +44,8 @@ static inline int psx_shared_bios_dir(char* out, size_t cap) {
     if (!out || cap == 0)
         return 0;
     out[0] = '\0';
+    if (psx_launcher_data())
+        return psx_launcher_data_path(out, cap, "bios");
     if (env && env[0]) {
         n = snprintf(out, cap, "%s", env);
         return n > 0 && (size_t)n < cap;
