@@ -1,5 +1,6 @@
 /* psx_shared_bios.h -- the one per-user folder where every PS1 port keeps the
- * player's retail BIOS dump (PS1B-677, amendment A1).
+ * player's retail BIOS dump (PS1B-677, amendment A1). Under RecompLauncher
+ * each game has its own folder instead, see below.
  *
  * bios.cfg is per title, so a player who owns fifty ports picked the same
  * BIOS fifty times. A port now looks here before it asks, and a pick in any

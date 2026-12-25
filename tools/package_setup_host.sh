@@ -827,16 +827,18 @@ esac
 # Only a retail-only title reads that folder; an OpenBIOS title needs no dump.
 # Every such port looks there before it asks, and a pick in any port puts a
 # copy there under the pinned image's name, so the player supplies it once.
-# RecompLauncher's setup step (--prepare) has no BIOS step of its own and
-# finds the dump there by that name (host shared_bios_find).
+# Under RecompLauncher each game keeps its own BIOS folder instead, in the data
+# folder inside its game folder; the setup step (--prepare) looks there.
 BIOS_RECIPE="${STAGE}/game.toml"
 [[ -n "${SET_FILE}" ]] && BIOS_RECIPE="${RECIPES[0]}"
 if grep -qE '^[[:space:]]*openbios[[:space:]]*=[[:space:]]*false' "${BIOS_RECIPE}" 2>/dev/null; then
   BIOS_FILE_NAME="$(recipe_bios_stem "${BIOS_RECIPE}")"
   BIOS_FILE_NAME="${BIOS_FILE_NAME:-SCPH1001}.BIN"
   case "${ARTIFACT}" in
-    windows-*) SHARED_BIOS_DIR_TEXT='%LOCALAPPDATA%\psxrecomp\bios' ;;
-    *)         SHARED_BIOS_DIR_TEXT='~/.local/share/psxrecomp/bios ($XDG_DATA_HOME/psxrecomp/bios when that is set)' ;;
+    windows-*) SHARED_BIOS_DIR_TEXT='%LOCALAPPDATA%\psxrecomp\bios'
+               LAUNCHER_BIOS_DIR_TEXT='recompdata\bios' ;;
+    *)         SHARED_BIOS_DIR_TEXT='~/.local/share/psxrecomp/bios ($XDG_DATA_HOME/psxrecomp/bios when that is set)'
+               LAUNCHER_BIOS_DIR_TEXT='recompdata/bios' ;;
   esac
   cat >>"${STAGE}/README-SETUP.txt" <<EOF
 
@@ -852,8 +854,10 @@ Your BIOS file:
   another folder instead.
 - A BIOS you choose for this game alone (bios.cfg next to the program, or
   --bios <file>) is used before that folder.
-- RecompLauncher (recomplauncher.com) does not ask for a BIOS. Put your dump
-  in that folder before you install this game there.
+- With RecompLauncher (recomplauncher.com) every game keeps its own BIOS:
+  this game looks in ${LAUNCHER_BIOS_DIR_TEXT} inside its game folder, not in the
+  folder above. If the dump is missing, setup stops and names the folder. Put
+  your dump there and run setup again.
 EOF
 fi
 
