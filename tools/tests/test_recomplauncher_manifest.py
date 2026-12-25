@@ -34,6 +34,14 @@ memcard_dir = "saves"
 required_tracks = 1
 '''
 
+# The same game when it cannot run on OpenBIOS.
+NEEDS_BIOS = ONE_TRACK.replace('[runtime]\n', '''[recompiler]
+bios_config = "psxrecomp/bios/SCPH5552.toml"
+
+[runtime]
+openbios = false
+''')
+
 CATALOG = {'marketing': {'region': 'Europe'}, 'rom_identity': {'track_counts': [1]}}
 
 
@@ -115,6 +123,42 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual([i['check'] for i in m['inputs']],
                          [{'ids': ['SCES-01438']}, {'ids': ['SCES-01438']}])
 
+    def test_game_that_needs_a_bios_asks_for_it(self):
+        m = rm.build_manifest(self.title(NEEDS_BIOS), 'X', 'o/x')
+        disc, bios = m['inputs']
+        self.assertEqual(disc['id'], 'game')
+        self.assertEqual(bios, {
+            'id': 'bios', 'role': 'other',
+            'label': 'Your PlayStation BIOS dump (SCPH5552)',
+            'help': "This game can't run without the BIOS from a PlayStation. "
+                    "Dump it from your own console.",
+            'formats': [{'type': 'file', 'extensions': ['bin']}]})
+        self.assertEqual(m['prepare']['args'], ['--prepare', '--disc', '{input:game}',
+                                                '--bios', '{input:bios}'])
+        self.assertEqual(m['start']['args'], ['--no-launcher', '--disc', '{input:game}'])
+
+    def test_bios_without_bios_config_is_scph1001(self):
+        toml = NEEDS_BIOS.replace('bios_config = "psxrecomp/bios/SCPH5552.toml"\n', '')
+        m = rm.build_manifest(self.title(toml), 'X', 'o/x')
+        self.assertEqual(m['inputs'][-1]['label'], 'Your PlayStation BIOS dump (SCPH1001)')
+
+    def test_openbios_game_does_not_ask_for_a_bios(self):
+        for toml in (NEEDS_BIOS.replace('openbios = false\n', ''),
+                     NEEDS_BIOS.replace('openbios = false', 'openbios = true')):
+            m = rm.build_manifest(self.title(toml), 'X', 'o/x')
+            self.assertEqual([i['id'] for i in m['inputs']], ['game'])
+            self.assertNotIn('--bios', m['prepare']['args'])
+
+    def test_multi_disc_set_that_needs_a_bios(self):
+        toml = NEEDS_BIOS.replace('discs = ["disc/Spyro.cue"]',
+                                  'discs = ["disc/a.cue", "disc/b.cue"]')
+        m = rm.build_manifest(self.title(toml), 'X', 'o/x')
+        self.assertEqual([i['id'] for i in m['inputs']], ['disc1', 'disc2', 'bios'])
+        self.assertEqual(m['prepare']['args'], ['--prepare', '--disc', '{input:disc1}',
+                                                '--disc', '{input:disc2}',
+                                                '--bios', '{input:bios}'])
+        self.assertEqual(m['start']['args'], ['--no-launcher', '--disc', '{input:disc1}'])
+
     def test_program_set_is_refused(self):
         toml = ONE_TRACK.replace('discs = ["disc/Spyro.cue"]',
                                  'discs = ["disc/a.cue", "disc/b.cue"]\nprogram_discs = [1]')
@@ -137,12 +181,18 @@ class ManifestTest(unittest.TestCase):
             rm.build_manifest(self.title(ONE_TRACK), 'X.exe', 'o/x')
 
     def test_write_then_schema_check(self):
-        out = Path(tempfile.mkdtemp()) / 'recomplauncher.json'
-        self.addCleanup(lambda: __import__('shutil').rmtree(out.parent, ignore_errors=True))
-        root = self.title(ONE_TRACK, CATALOG)
-        self.assertEqual(rm.main(['write', '--root', str(root), '--exe-name', 'X',
-                                  '--repo', 'o/x', '--out', str(out)]), 0)
-        self.assertEqual(json.loads(out.read_text(encoding='utf-8'))['format'], 1)
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__('shutil').rmtree(folder, ignore_errors=True))
+        two_discs = NEEDS_BIOS.replace('discs = ["disc/Spyro.cue"]',
+                                       'discs = ["disc/a.cue", "disc/b.cue"]')
+        written = []
+        for n, toml in enumerate((ONE_TRACK, NEEDS_BIOS, two_discs)):
+            out = folder / ('%d.json' % n)
+            root = self.title(toml, CATALOG)
+            self.assertEqual(rm.main(['write', '--root', str(root), '--exe-name', 'X',
+                                      '--repo', 'o/x', '--out', str(out)]), 0)
+            self.assertEqual(json.loads(out.read_text(encoding='utf-8'))['format'], 1)
+            written.append(out)
         schema = os.environ.get('RECOMPLAUNCHER_SCHEMA')
         try:
             import jsonschema  # noqa: F401
@@ -150,7 +200,8 @@ class ManifestTest(unittest.TestCase):
             self.skipTest('jsonschema not installed; schema check not run')
         if not schema or not Path(schema).is_file():
             self.skipTest('RECOMPLAUNCHER_SCHEMA not set; schema check not run')
-        self.assertEqual(rm.main(['check', '--manifest', str(out), '--schema', schema]), 0)
+        for out in written:
+            self.assertEqual(rm.main(['check', '--manifest', str(out), '--schema', schema]), 0)
 
 
 if __name__ == '__main__':
