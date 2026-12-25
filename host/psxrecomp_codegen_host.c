@@ -6215,8 +6215,8 @@ static int host_prepare_stamp_path(char* out, size_t cap) {
 
 /* "<project VERSION>|<disc>[|<disc>...]"; with discs == NULL only
  * "<project VERSION>|". The VERSION file comes with each release, so a new
- * release builds again. 0 when neither VERSION nor a configured version is
- * known. */
+ * release builds again. Without a version the text starts with "|", which
+ * host_prepare_stamp_matches never takes for built. 0 when it does not fit. */
 static int host_prepare_stamp_text(char* out, size_t cap, const char* const* discs,
                                    int disc_count) {
     char path[1200], version[200];
@@ -6229,8 +6229,6 @@ static int host_prepare_stamp_text(char* out, size_t cap, const char* const* dis
     if (!version[0])
         snprintf(version, sizeof(version), "%s", PSX_GAME_VERSION);
 #endif
-    if (!version[0])
-        return 0;
     snprintf(out, cap, "%s|", version);
     o = strlen(out);
     for (d = 0; discs && d < disc_count; ++d) {
@@ -6242,11 +6240,15 @@ static int host_prepare_stamp_text(char* out, size_t cap, const char* const* dis
     return 1;
 }
 
-/* The stamp on disk is `want` (or, with release_only, starts with it). */
+/* The stamp on disk is `want` (or, with release_only, starts with it). Never
+ * without a version: one release cannot be told from the next then, so a
+ * project with no VERSION file is built each time. */
 static int host_prepare_stamp_matches(const char* want, int release_only) {
     char path[1300], have[8192];
     size_t n;
     FILE* f;
+    if (want[0] == '|')
+        return 0;
     if (!host_prepare_stamp_path(path, sizeof(path)) || !(f = fopen(path, "rb")))
         return 0;
     n = fread(have, 1, sizeof(have) - 1, f);
@@ -6424,8 +6426,7 @@ static void host_prepare_or_return(const PsxrecompCodegenHostConfig* cfg,
     }
 
     if (!host_prepare_stamp_text(stamp, sizeof(stamp), set_paths, disc_count))
-        host_prepare_fail(2, "The game's VERSION file was not found next to "
-                             "this program, or a disc path is too long.");
+        host_prepare_fail(2, "The path of a disc image is too long.");
 
     if (bios_abs[0])
         host_persist_setup(NULL, NULL, bios_abs);
