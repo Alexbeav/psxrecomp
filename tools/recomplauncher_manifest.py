@@ -181,6 +181,8 @@ def _bios_inputs(game_toml):
     return [{
         'id': 'bios',
         'label': 'Your PlayStation BIOS dump (%s)' % (stem or DEFAULT_BIOS),
+        'help': "This game can't run without the BIOS from a PlayStation. "
+                "Dump it from your own console.",
         'role': 'other',
         'formats': [{'type': 'file', 'extensions': ['bin']}],
     }]
