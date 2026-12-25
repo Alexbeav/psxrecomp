@@ -65,13 +65,16 @@ def to_shell_path(path: Path, bash: str) -> str:
     return out.stdout.strip() or str(path)
 
 
+ASKS_IN_LAUNCHER = ("RecompLauncher (recomplauncher.com) asks for your BIOS during setup, for\n"
+                    "  each game.")
+
 SHARED_CASES = [
     # (recipe text, artifact, expected substrings, block expected)
     ('[recompiler]\nbios_config = "psxrecomp/bios/SCPH5552.toml"\n\n[runtime]\nopenbios = false\n',
      "windows-x64", ["%LOCALAPPDATA%\\psxrecomp\\bios", "Name it\n  SCPH5552.BIN",
-                     "PSXRECOMP_BIOS_DIR", "RecompLauncher"], True),
+                     "PSXRECOMP_BIOS_DIR", ASKS_IN_LAUNCHER], True),
     ('[recompiler]\nseeds = "x"\n\n[runtime]\nopenbios = false\n',
-     "linux-x64", ["~/.local/share/psxrecomp/bios", "SCPH1001.BIN"], True),
+     "linux-x64", ["~/.local/share/psxrecomp/bios", "SCPH1001.BIN", ASKS_IN_LAUNCHER], True),
     ('[recompiler]\nbios_config = "psxrecomp/bios/SCPH1001.toml"\n',
      "windows-x64", [], False),
 ]

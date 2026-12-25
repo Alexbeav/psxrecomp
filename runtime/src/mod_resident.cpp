@@ -10,6 +10,7 @@
  * Every blob is hashed again on load. Identical bytes share one blob. */
 #include "mod_resident.h"
 #include "psx_host_dir.h"
+#include "psx_launcher_data.h"
 #include "mod_plugins.h"
 #include "mod_runtime.h"
 #include "mod_disc_read_session.h"
@@ -174,7 +175,11 @@ Digest cache_key(const PSXResidentSpec* s, const std::string& fingerprint) {
     return d;
 }
 
+/* Under RecompLauncher <data>/cache/<title>/seamless (psx_launcher_data.h);
+ * otherwise PSX_RESIDENT_CACHE or the user's cache folder, as before. */
 std::filesystem::path cache_dir(const char* title) {
+    if (const char* data = psx_launcher_data())
+        return std::filesystem::path(data) / "cache" / title / "seamless";
     if (const char* p = std::getenv("PSX_RESIDENT_CACHE"))
         if (*p) return std::filesystem::path(p) / title;
     std::filesystem::path root;

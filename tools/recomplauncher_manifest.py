@@ -6,7 +6,8 @@ and reads `recomplauncher.json` at the top of the zip. This writes that file
 from what the title already records, so no title keeps a hand-written copy:
 
   game.toml  [game] name, id, discs, disc_serials, program_discs;
-             [runtime] window_title, memcard_dir
+             [runtime] window_title, memcard_dir, openbios;
+             [recompiler] bios_config
 
 The file says:
 
@@ -15,13 +16,17 @@ The file says:
            discN with role "disc", each checked against its own serial when
            disc_serials has one per disc, else against all of them. The first
            disc's label names .cue, so the launcher hands the game the .cue
-           and not its first track.
-  prepare  the setup program with --prepare and one --disc per disc: it
-           records the set, generates and builds the game without a window,
-           printing `progress <0..1> <text>` lines. `done` is the built game,
-           so the launcher skips the step once it is there.
-  start    the setup program at the zip root, with --disc <the boot disc>;
-           once built it forwards to the game.
+           and not its first track. A game that needs a real BIOS
+           (openbios = false) also gets the input "bios"; see below.
+  prepare  the setup program with --prepare and the disc (--disc <image>, or
+           --disc1=<image> .. --discN=<image> for a set), then --bios for a
+           game that has the input "bios": it records the set, generates and
+           builds the game without a window, printing `progress <0..1> <text>`
+           lines. `done` is the built game, so the launcher skips the step once
+           it is there.
+  start    the setup program at the zip root, with the same disc arguments;
+           once built it forwards to the game. A set names every disc and no
+           --disc, so the game starts the disc picked last, not always disc 1.
   saves    the memory-card folder (runtime.memcard_dir, under the install).
   settings "Start in the recomp lobby" (A2): start always passes
            --no-launcher and Yes adds --launcher, which wins in the runtime.
@@ -36,9 +41,13 @@ which for a PS1 disc is the .cue sheet's text or the .chd container, never the
 tracks Redump lists. A Redump CRC32 there would tell every good copy that it
 "isn't a known clean dump". This waits on the launcher reading a sheet's tracks.
 
-The player's BIOS is not an input: the launcher has no BIOS support (its
-schema says so). --prepare reads it from the shared BIOS folder every port
-uses (runtime/include/psx_shared_bios.h), which the setup wizard fills.
+The launcher asks for the player's BIOS only when the game cannot run on
+OpenBIOS ([runtime] openbios = false). The input "bios" has role "other": the
+launcher passes the file on unchecked and remembers it for this game only.
+--prepare checks it and prints `wrong-input bios <reason>` for a wrong one. The
+label names the dump [recompiler] bios_config pins, SCPH1001 without one, as
+package_setup_host.sh does. start does not pass it: --prepare leaves the BIOS
+choice beside the built game.
 
 A set whose discs boot different programs ([game] program_discs) is refused
 for now: each program is its own build.
@@ -64,6 +73,7 @@ except ModuleNotFoundError:  # Python < 3.11
 
 SCHEMA_URL = 'https://recomplauncher.com/schema/recomplauncher.json'
 DISC_EXTENSIONS = ['cue', 'chd']
+DEFAULT_BIOS = 'SCPH1001'  # as in package_setup_host.sh
 EXIT_NO_VALIDATOR = 3
 OSES = ('windows', 'linux', 'macos')
 
@@ -97,7 +107,7 @@ def _read_json(path):
         raise ManifestError('%s is not valid JSON: %s' % (path, error))
 
 
-MAX_DISCS = 8  # PSX_HOST_MAX_DISCS in host/psxrecomp_codegen_host.c
+MAX_DISCS = 8  # --disc1 .. --disc8; PSX_HOST_MAX_DISCS in host/psxrecomp_codegen_host.c
 
 
 def _choices(*rows):
@@ -163,6 +173,30 @@ def _disc_inputs(name, discs, serials):
     return inputs
 
 
+def _disc_args(inputs):
+    """--disc and the image, or for a set one --discN=<image> per disc."""
+    if len(inputs) == 1:
+        return ['--disc', '{input:%s}' % inputs[0]['id']]
+    return ['--%s={input:%s}' % (disc['id'], disc['id']) for disc in inputs]
+
+
+def _bios_inputs(game_toml):
+    """Input "bios" for a game that cannot run on OpenBIOS, else nothing."""
+    if game_toml.get('runtime', {}).get('openbios') is not False:
+        return []
+    config = game_toml.get('recompiler', {}).get('bios_config') or ''
+    stem = config.rsplit('/', 1)[-1]
+    stem = stem[:-len('.toml')] if stem.endswith('.toml') else ''
+    return [{
+        'id': 'bios',
+        'label': 'Your PlayStation BIOS dump (%s)' % (stem or DEFAULT_BIOS),
+        'help': "This game can't run without the BIOS from a PlayStation. "
+                "Dump it from your own console.",
+        'role': 'other',
+        'formats': [{'type': 'file', 'extensions': ['bin']}],
+    }]
+
+
 def build_manifest(root, exe_name, repo, os_name='windows', build_dir_name='build-release'):
     root = Path(root)
     game_toml = _read_toml(root / 'game.toml')
@@ -188,9 +222,9 @@ def build_manifest(root, exe_name, repo, os_name='windows', build_dir_name='buil
     built = exe_name + ('.exe' if os_name == 'windows' else '')
 
     inputs = _disc_inputs(name, discs, serials)
-    disc_args = []
-    for disc in inputs:
-        disc_args += ['--disc', '{input:%s}' % disc['id']]
+    disc_args = _disc_args(inputs)
+    bios_inputs = _bios_inputs(game_toml)
+    bios_args = ['--bios', '{input:bios}'] if bios_inputs else []
 
     memcards = game_toml.get('runtime', {}).get('memcard_dir') or 'saves'
     return {
@@ -198,16 +232,16 @@ def build_manifest(root, exe_name, repo, os_name='windows', build_dir_name='buil
         'format': 1,
         'name': game_toml.get('runtime', {}).get('window_title') or name,
         'repo': repo,
-        'inputs': inputs,
+        'inputs': inputs + bios_inputs,
         'prepare': {
             'program': [exe_name + '.exe', exe_name],
-            'args': ['--prepare'] + disc_args,
+            'args': ['--prepare'] + disc_args + bios_args,
             'label': 'Building %s from your disc' % name,
             'done': ['{install}/%s/%s' % (build_dir_name, built)],
         },
         'start': {
             'program': [exe_name + '.exe', exe_name],
-            'args': ['--no-launcher'] + disc_args[:2],
+            'args': ['--no-launcher'] + disc_args,
         },
         'saves': ['{install}/%s' % memcards.strip('/\\')],
         'settings': [{

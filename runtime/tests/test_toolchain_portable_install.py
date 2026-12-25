@@ -27,6 +27,9 @@ includes its source file):
                                      for its own process and children.
   an override comes first           RETCOMM_TOOLCHAIN_CACHE holds a pack and so
                                      does the project: the override is used.
+  not under RecompLauncher           with RECOMPLAUNCHER_DATA set, the override
+                                     variables that name a pack outside the
+                                     game's folders are not used.
 
 Everything runs in the closed environment of toolchain_test_support.py, with
 RETCOMM_TOOLCHAIN_CACHE and RETCOMM_DATA_HOME removed except in the override
@@ -120,15 +123,16 @@ def cli_child(case: str) -> int:
         out["written"] = written
         out["registrar_calls"] = calls      # the registry / shell-profile writers, intercepted
         out["session_dir"] = os.environ.get("RETCOMM_TOOLCHAIN_DIR", "")
-    else:   # legacy / override: what the lookup finds
+    else:   # legacy / override / launcher: what the lookup finds
         found = tp.resolve_toolchain_bin(project, min_version="0")
         out["bin"] = str(found) if found else ""
     print(json.dumps(out))
     return 0
 
 
-def run_cli(case: str, sandbox: Path, keep_overrides: bool = False) -> dict:
+def run_cli(case: str, sandbox: Path, keep_overrides: bool = False, extra_env: dict | None = None) -> dict:
     env = environment(sandbox, keep_overrides)
+    env.update(extra_env or {})
     env["TEST_SANDBOX"] = str(sandbox)
     run = subprocess.run([sys.executable, "-B", str(THIS), "--cli-child", case], capture_output=True, text=True,
                          encoding="utf-8", errors="replace", env=env, cwd=str(sandbox))
@@ -196,8 +200,10 @@ def make_curl(probe: Path, cc: str) -> Path | None:
     return curl if build.returncode == 0 and curl.is_file() else None
 
 
-def run_host(probe: Path, curl: Path | None, args: list[str], sandbox: Path, keep_overrides: bool = False) -> dict:
+def run_host(probe: Path, curl: Path | None, args: list[str], sandbox: Path, keep_overrides: bool = False,
+             extra_env: dict | None = None) -> dict:
     env = environment(sandbox, keep_overrides)
+    env.update(extra_env or {})
     env["PROBE_PROJECT"] = str(sandbox / "project")
     env["STUB_ZIP"] = str(sandbox / "pack.zip")
     env["STUB_LOG"] = str(sandbox / "curl.log")
@@ -283,6 +289,31 @@ def override_case(name: str, run, tmp: Path, stub: Path, check: support.Checks) 
           {"found": found, "stderr": seen.get("stderr", "")[-600:]})
 
 
+def launcher_case(name: str, run, tmp: Path, stub: Path, check: support.Checks) -> None:
+    """Under RecompLauncher a pack that a variable names outside the game's folders is passed over."""
+    sandbox = tmp / (name + "-launcher")
+    environment(sandbox)
+    outside = make_pack(sandbox / "outside" / TAG, version=TAG, stub=stub)
+    data = sandbox / "project" / "recompdata"
+    data.mkdir()
+    named = {"RETCOMM_TOOLCHAIN_DIR": str(outside), "PSXRECOMP_TOOLCHAIN_DIR": str(outside)}
+    seen = run(sandbox, named)
+    found = seen.get("bin") or seen.get("first", "")
+    check(found and Path(found).resolve() == (outside / "bin").resolve(),
+          "%s launcher (control): without RecompLauncher RETCOMM_TOOLCHAIN_DIR is used" % name, found)
+    named["RECOMPLAUNCHER_DATA"] = str(data)
+    seen = run(sandbox, named)
+    found = seen.get("bin") or seen.get("first", "")
+    check(not found and "broken" not in seen, "%s launcher: a pack outside the game's folders is not used" % name,
+          {"found": found, "stderr": seen.get("stderr", "")[-600:]})
+    wanted = make_pack(data / "cache" / "toolchains" / "cmake-clang-v1" / TAG, version=TAG, stub=stub)
+    seen = run(sandbox, named)
+    found = seen.get("bin") or seen.get("first", "")
+    check(found and Path(found).resolve() == (wanted / "bin").resolve(),
+          "%s launcher: the pack in the launcher's data folder is used" % name,
+          {"found": found, "stderr": seen.get("stderr", "")[-600:]})
+
+
 def main() -> int:
     argv = sys.argv[1:]
     if "--dry-run" in argv:
@@ -301,6 +332,7 @@ def main() -> int:
         persist_case(tmp, stub, check)
         legacy_case("CLI", lambda sb: run_cli("legacy", sb), tmp, stub, check)
         override_case("CLI", lambda sb: run_cli("override", sb, keep_overrides=True), tmp, stub, check)
+        launcher_case("CLI", lambda sb, env: run_cli("launcher", sb, extra_env=env), tmp, stub, check)
         if "--cli-only" in argv:
             print("the setup host layer was not asked for (--cli-only)")
         else:
@@ -316,6 +348,8 @@ def main() -> int:
                     fresh_case("host", lambda sb: run_host(probe, curl, ["download"], sb), tmp, stub, check)
                     legacy_case("host", lambda sb: run_host(probe, curl, ["resolve"], sb), tmp, stub, check)
                     override_case("host", lambda sb: run_host(probe, curl, ["resolve"], sb, keep_overrides=True),
+                                  tmp, stub, check)
+                    launcher_case("host", lambda sb, env: run_host(probe, curl, ["resolve"], sb, extra_env=env),
                                   tmp, stub, check)
     if check.failures:
         print("FAILED: %d check(s)" % check.failures)

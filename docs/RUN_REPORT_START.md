@@ -68,6 +68,7 @@ host name, no address and no folder.
 | `memcard_dir` | The folder given with `--memcard-dir` cannot be created. |
 | `overlay_cache` | The cache of compiled game code cannot be set up. |
 | `no_disc` | No usable disc: the image does not open, its `.sbi` is missing, or the picker was cancelled. |
+| `disc_set_gap` | A disc of a set was given (`--disc3`) without the one before it, so the set has a hole. |
 | `wrong_disc` | The disc is not the one this build needs: its serial is another game's or another release's, or no serial was found on it. The message is the sentence the launcher's disc panel shows for the same disc: "This disc is SLES-02913. This build needs SLES-01156." The launcher's PLAY refuses such a disc; a start that skips the launcher is refused here. |
 | `already_running` | Another program of the same multi-program set is running from this folder. The programs share the memory cards, so one runs at a time. |
 | `mods` | The selected mods cannot be applied, or cannot be switched off for a netplay match. |

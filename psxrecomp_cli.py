@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from sdk_progress import ProgressReporter  # noqa: E402
 from build_failed_step import failed_steps_alone, host_build_load  # noqa: E402
 from disc_companion import CompanionError, inspect_companion  # noqa: E402
+from game_user_toml import apply_user_layer  # noqa: E402
 import psx_chd  # noqa: E402
 from toolchain_pack import (  # noqa: E402
     ensure_toolchain as _ensure_toolchain_pack,
@@ -993,7 +994,9 @@ def write_bios_emitter_stamp(
 
 
 def load_sections(config: Path) -> dict[str, dict[str, Any]]:
-    return parse_toml_simple(config.read_text(encoding="utf-8"))
+    # Under RecompLauncher the player's discs come from its game.user.toml.
+    return apply_user_layer(parse_toml_simple(config.read_text(encoding="utf-8")),
+                            parse_toml_simple)
 
 
 def ensure_chd_reader(

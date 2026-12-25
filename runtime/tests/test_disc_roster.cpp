@@ -24,6 +24,13 @@ int main() {
     CHECK(disc_roster_selected({duplicate[0]}, 1, "custom/disc.bin") == "custom/disc.bin");
     const std::vector<std::filesystem::path> named = {"a/Game (Disc 1).cue", "b/Game (Disc 2).cue"};
     CHECK(disc_roster_selected(named, 2, "moved/Game (Disc 2).bin") == "moved/Game (Disc 2).bin");
+    // The player moved the discs: --disc1/--disc2 name the new place, the
+    // settings still the old one. A disc that was not named keeps its path.
+    CHECK(disc_roster_selected(named, 2, "old/Game (Disc 2).cue",
+                               {"a/Game (Disc 1).cue", "b/Game (Disc 2).cue", ""}) == named[1]);
+    CHECK(disc_roster_selected(named, 2, "old/Game (Disc 2).cue",
+                               {"a/Game (Disc 1).cue", ""}) == "old/Game (Disc 2).cue");
+    CHECK(disc_roster_selected(named, 2, "old/Game (Disc 2).cue", {"", ""}) == "old/Game (Disc 2).cue");
     CHECK(disc_roster_index(named, "moved/Game (Disc 1).chd") == 0);
     CHECK(disc_roster_value(duplicate, {"fp1", "fp2"}, "cache/b/disc.bin", "flat") == "fp2");
     CHECK(disc_roster_value(duplicate, {"fp1"}, "cache/b/disc.bin", "flat") == "flat");

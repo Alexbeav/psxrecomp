@@ -3936,6 +3936,11 @@ add_executable(sio_nymashock_dualshock_test tests/test_sio_nymashock_dualshock.c
         # not "Passed".
         set_tests_properties(codegen_host_handover_launcher_test PROPERTIES
                  SKIP_RETURN_CODE 77)
+        add_test(NAME codegen_host_prepare_test
+                 COMMAND ${Python3_EXECUTABLE} -B
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_codegen_host_prepare.py)
+        set_tests_properties(codegen_host_prepare_test PROPERTIES
+                 SKIP_RETURN_CODE 77)
         # PS1B-410: with PSXRECOMP_TOOLCHAIN_READONLY=1 neither the setup host
         # nor the CLI changes a toolchain pack or a pointer to one. The test
         # works on a made-up cache in its own closed environment.
@@ -3957,6 +3962,11 @@ add_executable(sio_nymashock_dualshock_test tests/test_sio_nymashock_dualshock.c
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_toolchain_portable_install.py
                          --compiler ${CMAKE_C_COMPILER})
         set_tests_properties(toolchain_portable_install_test PROPERTIES SKIP_RETURN_CODE 77)
+        # Under RecompLauncher the player's discs live in {data}/game.user.toml,
+        # layered over game.toml by the CLI.
+        add_test(NAME game_user_toml_test
+                 COMMAND ${Python3_EXECUTABLE} -B
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_game_user_toml.py)
         # PS1B-416: on Linux and macOS a pack in use (held by the CLI or the
         # setup host that put it on PATH) is neither renamed nor replaced by an
         # install or a prune. On Windows it prints "SKIP:"; read that as Skipped.

@@ -85,6 +85,7 @@ SITES = [
     ('"psxrecomp: cannot create --memcard-dir %s: %s\\n"', "memcard_dir"),
     ('"BIOS images would desync)\\n"', "netplay_session_bios"),
     ('"psxrecomp: overlay cache init failed: %s\\n"', "overlay_cache"),
+    ('"psxrecomp: --disc%s given without --disc%s\\n"', "disc_set_gap"),
     ('"psxrecomp: no disc image selected; exiting.\\n"', "no_disc"),
     ("if (resolved_disc.empty() && !s_wrong_disc_sentence.empty()) {", "wrong_disc"),
     ('"psxrecomp: cannot clear mods for netplay: %s\\n"', "mods"),

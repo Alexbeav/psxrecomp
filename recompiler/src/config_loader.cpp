@@ -19,6 +19,7 @@
 #include "bios_rom_alias.h"
 #include "../../runtime/include/internal_resolution.h"
 #include "../../runtime/include/fast_forward.h"
+#include "../../runtime/include/psx_launcher_data.h"
 #include "host_path.h"
 #include "fmt/format.h"
 #include "ps1_exe_parser.h"
@@ -1788,6 +1789,53 @@ BiosConfig load_bios_config(const fs::path& config_path_in) {
     };
 }
 
+namespace {
+// Under RecompLauncher the player's disc list lives in {data}/game.user.toml,
+// because every release replaces the shipped game.toml. When that file names
+// discs ([game] disc or discs), they and its disc_serials replace the shipped
+// ones; its [netplay] required_disc_fps replaces the shipped list when the
+// shipped file has a [netplay] section. Nothing else is read from it.
+void apply_launcher_user_layer(toml::value& cfg) {
+    const char* data = psx_launcher_data();
+    if (!data || !cfg.is_table()) return;
+    const fs::path user = fs::path(data) / "game.user.toml";
+    std::error_code ec;
+    if (!fs::is_regular_file(user, ec)) return;
+    toml::value layer;
+    try {
+        layer = toml::parse(user);
+    } catch (const toml::syntax_error& ex) {
+        throw std::runtime_error(
+            fmt::format("TOML syntax error in {}: {}", user.string(), ex.what()));
+    }
+    if (!layer.is_table()) return;
+    auto& top = cfg.as_table();
+    const auto& ltop = layer.as_table();
+    const auto lgame = ltop.find("game");
+    if (lgame != ltop.end() && lgame->second.is_table()) {
+        const auto& lg = lgame->second.as_table();
+        const auto game = top.find("game");
+        if ((lg.count("disc") || lg.count("discs")) && game != top.end() &&
+            game->second.is_table()) {
+            auto& g = game->second.as_table();
+            for (const char* key : {"disc", "discs", "disc_serials"}) {
+                g.erase(key);
+                const auto it = lg.find(key);
+                if (it != lg.end()) g[key] = it->second;
+            }
+        }
+    }
+    const auto lnet = ltop.find("netplay");
+    const auto net = top.find("netplay");
+    if (lnet != ltop.end() && lnet->second.is_table() && net != top.end() &&
+        net->second.is_table()) {
+        const auto it = lnet->second.as_table().find("required_disc_fps");
+        if (it != lnet->second.as_table().end())
+            net->second.as_table()["required_disc_fps"] = it->second;
+    }
+}
+}  // namespace
+
 GameConfig load_game_config(const fs::path& config_path_in) {
     const fs::path config_path = PSXRecompV4::host_absolute(config_path_in);
     if (!fs::exists(config_path)) {
@@ -1803,6 +1851,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
         throw std::runtime_error(
             fmt::format("TOML syntax error in {}: {}", config_path.string(), ex.what()));
     }
+    apply_launcher_user_layer(cfg);
 
     // [game] (preferred for game configs) or [program]
     const toml::value* prog_ptr = nullptr;

@@ -827,8 +827,8 @@ esac
 # Only a retail-only title reads that folder; an OpenBIOS title needs no dump.
 # Every such port looks there before it asks, and a pick in any port puts a
 # copy there under the pinned image's name, so the player supplies it once.
-# RecompLauncher's setup step (--prepare) has no BIOS step of its own and
-# finds the dump there by that name (host shared_bios_find).
+# RecompLauncher instead asks for the BIOS during setup, for each game
+# (recomplauncher_manifest.py, input "bios"); each game keeps its own.
 BIOS_RECIPE="${STAGE}/game.toml"
 [[ -n "${SET_FILE}" ]] && BIOS_RECIPE="${RECIPES[0]}"
 if grep -qE '^[[:space:]]*openbios[[:space:]]*=[[:space:]]*false' "${BIOS_RECIPE}" 2>/dev/null; then
@@ -852,8 +852,8 @@ Your BIOS file:
   another folder instead.
 - A BIOS you choose for this game alone (bios.cfg next to the program, or
   --bios <file>) is used before that folder.
-- RecompLauncher (recomplauncher.com) does not ask for a BIOS. Put your dump
-  in that folder before you install this game there.
+- RecompLauncher (recomplauncher.com) asks for your BIOS during setup, for
+  each game. Every game keeps its own there and does not use the folder above.
 EOF
 fi
 
