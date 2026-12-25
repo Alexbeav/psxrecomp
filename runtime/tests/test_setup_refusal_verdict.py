@@ -262,7 +262,7 @@ assert re.search(
 # program image elsewhere), which begins with none.
 assert "static char g_refused_disc[1024];" in HOST
 uses = re.findall(r"[^\n]*g_refused_disc[^\n]*", HOST)
-assert len(uses) == 5, uses   # the definition, three rule calls, the check
+assert len(uses) == 6, uses   # the definition, three rule calls, the check, --prepare naming the disc
 for line in uses:
     assert not re.search(r"fopen|fprintf|fputs|write_line_file|persist|setenv|_putenv", line), line
 forward = HOST[HOST.index("void psxrecomp_codegen_host_forward_if_built("):]
