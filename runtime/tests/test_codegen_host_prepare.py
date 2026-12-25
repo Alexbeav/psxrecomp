@@ -75,6 +75,55 @@ def missing_discs(tmp: Path, host_exe: Path, disc: Path) -> int:
     return failures
 
 
+def set_from_the_manifest(tmp: Path, host_exe: Path, bios: Path) -> int:
+    """The arguments recomplauncher_manifest.py writes for a two-disc game that
+    needs a BIOS: they build, and once built from these discs it is already built."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import recomplauncher_manifest
+    project = tmp / "set from the manifest"
+    make_project(project, "psxrecomp")
+    (project / "game.toml").write_text(
+        '[game]\nname = "Made Up"\ndiscs = ["a.cue", "b.cue"]\n'
+        'disc_serials = ["SCUS-94351", "SCUS-94352"]\n\n[runtime]\nopenbios = false\n',
+        encoding="utf-8")
+    (project / "VERSION").write_text("1.0\n", encoding="utf-8")
+    (project / "psxrecomp" / "psxrecomp_cli.py").write_text(CLI, encoding="utf-8")
+    (project / "build-release" / ("Probe" + host_exe.suffix)).write_bytes(b"")
+    picked = {"disc1": tmp / "my dumps" / "one.cue", "disc2": tmp / "my dumps" / "two.cue",
+              "bios": bios}
+    for name in ("disc1", "disc2"):
+        picked[name].write_text("made-up disc\n", encoding="utf-8")
+    args = recomplauncher_manifest.build_manifest(project, "Probe", "o/x")["prepare"]["args"]
+    for name, path in picked.items():
+        args = [a.replace("{input:%s}" % name, str(path)) for a in args]
+    exe = project / host_exe.name
+    shutil.copy2(host_exe, exe)
+    called = project / "cli-args.txt"
+    env = host_environment(tmp / "sandbox manifest")
+    env.update(PSXRECOMP_PROJECT_ROOT=str(project), RETCOMM_PYTHON=sys.executable,
+               PREPARE_CLI_OUT=str(called))
+    failures = 0
+    for built in (False, True):
+        called.write_text("", encoding="utf-8")
+        if built:
+            (project / "build-release" / "prepare-built.txt").write_text(
+                "1.0|%s|%s\n" % (picked["disc1"], picked["disc2"]), encoding="utf-8")
+        run = subprocess.run([str(exe)] + args, capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", env=env, cwd=str(project), timeout=120)
+        cli = called.read_text(encoding="utf-8").splitlines()
+        if built:
+            ok = run.returncode == 0 and "Already built" in run.stdout and not cli
+        else:
+            ok = cli[:1] == ["generate"] and "wrong-input" not in run.stdout
+        print("%s: a two-disc game with the manifest's arguments: %s"
+              % ("ok" if ok else "FAIL", "already built" if built else "builds"))
+        if not ok:
+            print("  exit %d, cli %r\n%s\n%s"
+                  % (run.returncode, cli, run.stdout[-800:], run.stderr[-800:]))
+            failures += 1
+    return failures
+
+
 def main() -> int:
     ui = find_recomp_ui()
     if ui is None:
@@ -155,6 +204,7 @@ def main() -> int:
                       % (run.returncode, cli, run.stdout[-800:], run.stderr[-800:]))
                 failures += 1
         failures += missing_discs(tmp, host_exe, disc)
+        failures += set_from_the_manifest(tmp, host_exe, bios)
         if failures:
             return 1
     print("PASS: --prepare builds when it has to")

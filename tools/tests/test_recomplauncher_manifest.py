@@ -112,9 +112,20 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual((d1['id'], d1['role'], d1['check']), ('disc1', 'disc', {'ids': ['SLUS-1']}))
         self.assertEqual((d2['id'], d2['role'], d2['check']), ('disc2', 'disc', {'ids': ['SLUS-2']}))
         self.assertTrue(d1['label'].startswith('Disc 1') and '.cue' in d1['label'])
-        self.assertEqual(m['prepare']['args'], ['--prepare', '--disc', '{input:disc1}',
-                                                '--disc', '{input:disc2}'])
-        self.assertEqual(m['start']['args'], ['--no-launcher', '--disc', '{input:disc1}'])
+        discs = ['--disc1={input:disc1}', '--disc2={input:disc2}']
+        self.assertEqual(m['prepare']['args'], ['--prepare'] + discs)
+        # Every disc and no --disc: the game starts the disc picked last.
+        self.assertEqual(m['start']['args'], ['--no-launcher'] + discs)
+
+    def test_a_set_has_at_most_eight_discs(self):
+        def toml(count):
+            return ONE_TRACK.replace('discs = ["disc/Spyro.cue"]', 'discs = [%s]' % ', '.join(
+                '"disc/%d.cue"' % n for n in range(1, count + 1)))
+        m = rm.build_manifest(self.title(toml(8)), 'X', 'o/x')
+        self.assertEqual(m['start']['args'][1:],
+                         ['--disc%d={input:disc%d}' % (n, n) for n in range(1, 9)])
+        with self.assertRaisesRegex(rm.ManifestError, 'at most 8'):
+            rm.build_manifest(self.title(toml(9)), 'X', 'o/x')
 
     def test_multi_disc_without_per_disc_serials_checks_all(self):
         toml = ONE_TRACK.replace('discs = ["disc/Spyro.cue"]',
@@ -154,10 +165,10 @@ class ManifestTest(unittest.TestCase):
                                   'discs = ["disc/a.cue", "disc/b.cue"]')
         m = rm.build_manifest(self.title(toml), 'X', 'o/x')
         self.assertEqual([i['id'] for i in m['inputs']], ['disc1', 'disc2', 'bios'])
-        self.assertEqual(m['prepare']['args'], ['--prepare', '--disc', '{input:disc1}',
-                                                '--disc', '{input:disc2}',
-                                                '--bios', '{input:bios}'])
-        self.assertEqual(m['start']['args'], ['--no-launcher', '--disc', '{input:disc1}'])
+        discs = ['--disc1={input:disc1}', '--disc2={input:disc2}']
+        self.assertEqual(m['prepare']['args'],
+                         ['--prepare'] + discs + ['--bios', '{input:bios}'])
+        self.assertEqual(m['start']['args'], ['--no-launcher'] + discs)
 
     def test_program_set_is_refused(self):
         toml = ONE_TRACK.replace('discs = ["disc/Spyro.cue"]',
@@ -186,7 +197,8 @@ class ManifestTest(unittest.TestCase):
         two_discs = NEEDS_BIOS.replace('discs = ["disc/Spyro.cue"]',
                                        'discs = ["disc/a.cue", "disc/b.cue"]')
         written = []
-        for n, toml in enumerate((ONE_TRACK, NEEDS_BIOS, two_discs)):
+        for n, toml in enumerate((ONE_TRACK, NEEDS_BIOS, two_discs,
+                                  two_discs.replace('openbios = false\n', ''))):
             out = folder / ('%d.json' % n)
             root = self.title(toml, CATALOG)
             self.assertEqual(rm.main(['write', '--root', str(root), '--exe-name', 'X',

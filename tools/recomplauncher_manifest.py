@@ -18,13 +18,15 @@ The file says:
            disc's label names .cue, so the launcher hands the game the .cue
            and not its first track. A game that needs a real BIOS
            (openbios = false) also gets the input "bios"; see below.
-  prepare  the setup program with --prepare and one --disc per disc, then
-           --bios for a game that has the input "bios": it
-           records the set, generates and builds the game without a window,
-           printing `progress <0..1> <text>` lines. `done` is the built game,
-           so the launcher skips the step once it is there.
-  start    the setup program at the zip root, with --disc <the boot disc>;
-           once built it forwards to the game.
+  prepare  the setup program with --prepare and the disc (--disc <image>, or
+           --disc1=<image> .. --discN=<image> for a set), then --bios for a
+           game that has the input "bios": it records the set, generates and
+           builds the game without a window, printing `progress <0..1> <text>`
+           lines. `done` is the built game, so the launcher skips the step once
+           it is there.
+  start    the setup program at the zip root, with the same disc arguments;
+           once built it forwards to the game. A set names every disc and no
+           --disc, so the game starts the disc picked last, not always disc 1.
   saves    the memory-card folder (runtime.memcard_dir, under the install).
   settings "Start in the recomp lobby" (A2): start always passes
            --no-launcher and Yes adds --launcher, which wins in the runtime.
@@ -105,7 +107,7 @@ def _read_json(path):
         raise ManifestError('%s is not valid JSON: %s' % (path, error))
 
 
-MAX_DISCS = 8  # PSX_HOST_MAX_DISCS in host/psxrecomp_codegen_host.c
+MAX_DISCS = 8  # --disc1 .. --disc8; PSX_HOST_MAX_DISCS in host/psxrecomp_codegen_host.c
 
 
 def _choices(*rows):
@@ -171,6 +173,13 @@ def _disc_inputs(name, discs, serials):
     return inputs
 
 
+def _disc_args(inputs):
+    """--disc and the image, or for a set one --discN=<image> per disc."""
+    if len(inputs) == 1:
+        return ['--disc', '{input:%s}' % inputs[0]['id']]
+    return ['--%s={input:%s}' % (disc['id'], disc['id']) for disc in inputs]
+
+
 def _bios_inputs(game_toml):
     """Input "bios" for a game that cannot run on OpenBIOS, else nothing."""
     if game_toml.get('runtime', {}).get('openbios') is not False:
@@ -213,9 +222,7 @@ def build_manifest(root, exe_name, repo, os_name='windows', build_dir_name='buil
     built = exe_name + ('.exe' if os_name == 'windows' else '')
 
     inputs = _disc_inputs(name, discs, serials)
-    disc_args = []
-    for disc in inputs:
-        disc_args += ['--disc', '{input:%s}' % disc['id']]
+    disc_args = _disc_args(inputs)
     bios_inputs = _bios_inputs(game_toml)
     bios_args = ['--bios', '{input:bios}'] if bios_inputs else []
 
@@ -234,7 +241,7 @@ def build_manifest(root, exe_name, repo, os_name='windows', build_dir_name='buil
         },
         'start': {
             'program': [exe_name + '.exe', exe_name],
-            'args': ['--no-launcher'] + disc_args[:2],
+            'args': ['--no-launcher'] + disc_args,
         },
         'saves': ['{install}/%s' % memcards.strip('/\\')],
         'settings': [{
