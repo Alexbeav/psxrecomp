@@ -47,12 +47,18 @@ inline int disc_roster_index(const std::vector<std::filesystem::path>& roster,
     return match;
 }
 
+// `given` holds the images this start named (--disc1..--disc8, "" for none).
+// A roster entry that is one of them wins over the remembered path, which may
+// be where the player kept that disc before.
 inline std::filesystem::path disc_roster_selected(
     const std::vector<std::filesystem::path>& roster, int selected_1based,
-    const std::filesystem::path& persisted) {
+    const std::filesystem::path& persisted,
+    const std::vector<std::string>& given = {}) {
     if (roster.size() < 2) return persisted;
     const int idx = selected_1based - 1;
     if (idx < 0 || idx >= (int)roster.size()) return persisted;
+    for (const std::string& image : given)
+        if (!image.empty() && roster[idx] == std::filesystem::path(image)) return roster[idx];
     return disc_roster_index(roster, persisted) == idx ? persisted : roster[idx];
 }
 

@@ -3802,6 +3802,9 @@ static std::filesystem::path resolve_persisted_disc_path(
  * stem names exactly one roster entry. Equal file names in different
  * directories are different discs; an ambiguous relocated name is no disc.
  *
+ * An image this start named itself (--disc1..--disc8) wins over that path: the
+ * player may have moved the discs since.
+ *
  * Single-disc titles (roster of 0 or 1) are returned unchanged: the persisted
  * path wins, exactly as it did before any of this existed. */
 /* Roster position of `disc`, or -1. The same resolver keys per-disc serials
@@ -3814,8 +3817,8 @@ static int roster_index_for_disc(
 
 static std::filesystem::path resolve_selected_disc(
     const std::vector<std::filesystem::path>& roster, int selected_1based,
-    const std::filesystem::path& persisted) {
-    return PSXRecompV4::disc_roster_selected(roster, selected_1based, persisted);
+    const std::filesystem::path& persisted, const std::vector<std::string>& given) {
+    return PSXRecompV4::disc_roster_selected(roster, selected_1based, persisted, given);
 }
 
 /* BIOS selection state (docs/BIOS_SELECTION.md). s_openbios_allowed is the
@@ -21278,7 +21281,8 @@ int main(int argc, char** argv) {
             if (us.has_disc_index) {
                 const auto sel = resolve_selected_disc(game_discs,
                                                        selected_disc_index,
-                                                       resolved_disc);
+                                                       resolved_disc,
+                                                       cli_numbered_discs);
                 /* Never normalize an empty path -- fs::absolute("") is the
                  * cwd, which would turn "no disc yet" into a bogus mount. */
                 if (!sel.empty())
@@ -21289,7 +21293,15 @@ int main(int argc, char** argv) {
                  * path (the player browsed to something off-roster) leaves the
                  * default; it is not evidence for any disc. */
                 const int idx = roster_index_for_disc(game_discs, resolved_disc);
-                if (idx >= 0) selected_disc_index = idx + 1;
+                if (idx >= 0) {
+                    selected_disc_index = idx + 1;
+                    const auto sel = resolve_selected_disc(game_discs,
+                                                           selected_disc_index,
+                                                           resolved_disc,
+                                                           cli_numbered_discs);
+                    if (sel != resolved_disc)
+                        resolved_disc = normalize_disc_path_for_launch(sel);
+                }
             }
         }
         /* The programs of a multi-program set share this settings file, so
