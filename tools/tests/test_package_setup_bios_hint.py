@@ -69,9 +69,10 @@ SHARED_CASES = [
     # (recipe text, artifact, expected substrings, block expected)
     ('[recompiler]\nbios_config = "psxrecomp/bios/SCPH5552.toml"\n\n[runtime]\nopenbios = false\n',
      "windows-x64", ["%LOCALAPPDATA%\\psxrecomp\\bios", "Name it\n  SCPH5552.BIN",
-                     "PSXRECOMP_BIOS_DIR", "RecompLauncher"], True),
+                     "PSXRECOMP_BIOS_DIR", "RecompLauncher", "recompdata\\bios inside"], True),
     ('[recompiler]\nseeds = "x"\n\n[runtime]\nopenbios = false\n',
-     "linux-x64", ["~/.local/share/psxrecomp/bios", "SCPH1001.BIN"], True),
+     "linux-x64", ["~/.local/share/psxrecomp/bios", "SCPH1001.BIN",
+                   "recompdata/bios inside"], True),
     ('[recompiler]\nbios_config = "psxrecomp/bios/SCPH1001.toml"\n',
      "windows-x64", [], False),
 ]

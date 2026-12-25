@@ -36,9 +36,9 @@ which for a PS1 disc is the .cue sheet's text or the .chd container, never the
 tracks Redump lists. A Redump CRC32 there would tell every good copy that it
 "isn't a known clean dump". This waits on the launcher reading a sheet's tracks.
 
-The player's BIOS is not an input: the launcher has no BIOS support (its
-schema says so). --prepare reads it from the shared BIOS folder every port
-uses (runtime/include/psx_shared_bios.h), which the setup wizard fills.
+The player's BIOS is not an input here. Under RecompLauncher each game keeps
+its own: --prepare reads it from <data>/bios in the game's folder
+(runtime/include/psx_shared_bios.h) and names that folder when it is missing.
 
 A set whose discs boot different programs ([game] program_discs) is refused
 for now: each program is its own build.
