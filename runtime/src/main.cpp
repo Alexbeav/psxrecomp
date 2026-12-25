@@ -20446,6 +20446,16 @@ int main(int argc, char** argv) {
                     g_disc_metadata_roster[n] = given;
                 else if (n == g_disc_metadata_roster.size())
                     g_disc_metadata_roster.push_back(given);
+                else {
+                    const std::string at = std::to_string(n + 1);
+                    const std::string missing =
+                        std::to_string(g_disc_metadata_roster.size() + 1);
+                    std::fprintf(stderr, "psxrecomp: --disc%s given without --disc%s\n",
+                                 at.c_str(), missing.c_str());
+                    return refuse_start("disc_set_gap", "A Disc Is Missing",
+                        "Disc " + at + " was given, but not disc " + missing +
+                        ".\n\nChoose every disc of this game, then start it again.");
+                }
             }
             g_disc_serials = gc.disc_serials;
             g_disc_netplay_fps = gc.netplay_required_disc_fps;
